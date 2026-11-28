@@ -308,6 +308,8 @@ void DataBase::SearchButtonClicked(){
             SaveButtonClicked();
         }
     }
+    // При каждом открытии обновляем таблицу так же, как по Enter в строке поиска.
+    search_window->RefreshData();
     search_window->show();
 
 }
@@ -921,7 +923,9 @@ void DataBase::on_action_triggered()
     QMessageBox::information(this, "Информация об изготовителе", "Данная программа является собственностью Иванова Ильи Сергеевича, контактный email: firefrog48@yandex.ru\nконтактный телефон Whatsapp 8-980-547-19-58");
 }
 
-void DataBase::on_copy_triggered() {
+void DataBase::ApplyCaseCopyDefaults() {
+    // Общая подготовка копии: и меню, и кнопка поиска очищают одно и то же.
+    // Дата поступления остаётся как в исходных данных и не подставляется заново.
     patient_id_.reset();
     ui->ListNetrudosposobnosti->setText("не нуждается");
     ui->Height->setText("");
@@ -944,6 +948,10 @@ void DataBase::on_copy_triggered() {
     }
     is_changed_from_last_print = false;
     is_saved = false;
+}
+
+void DataBase::on_copy_triggered() {
+    ApplyCaseCopyDefaults();
 }
 
 

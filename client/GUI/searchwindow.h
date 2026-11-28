@@ -2,6 +2,8 @@
 #define SEARCHWINDOW_H
 
 #include <QDialog>
+#include <QHash>
+#include <QSqlQueryModel>
 #include <QSqlTableModel>
 
 #include "SQLTable/sqltable.h"
@@ -25,9 +27,13 @@ public:
     friend class DataBase;
     ~SearchWindow();
 
+    // Повторяет действие Enter в строке поиска; вызывается при открытии окна.
+    void RefreshData();
+
 private slots:
     void FilterData();
     void IfEmptySelectAll();
+    void DoctorFilterChanged();
     // void on_OpenCase_clicked();
     // void on_MakeCopyCase_clicked();
     // void on_pushButton_clicked();
@@ -35,6 +41,10 @@ private slots:
     void OpenCaseButtonClicked();
     void MakeCopyButtonClicked();
     void DeleteCaseButtonClicked();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     Ui::SearchWindow *ui;
 
@@ -42,6 +52,8 @@ private:
     std::unordered_map<QString, QVariant> GetDataMapFromIndex(const QModelIndex& index);
     void ConnectButtons();
     void SetTableViewSettings();
+    // Общий фильтр: текстовый поиск И выбранный врач.
+    QString BuildFilter() const;
     void SelectWithLimit(const QString& filter);
 
     SQLTable& sql_table_;
@@ -49,6 +61,7 @@ private:
     CaseDocumentRepository* documents_ = nullptr;
     // QSqlTableModel* model_;
     QSqlQueryModel* model_;
+    QHash<QString, int> column_indexes_;
 };
 
 #endif // SEARCHWINDOW_H

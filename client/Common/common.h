@@ -9,6 +9,7 @@
 #include <QBoxLayout>
 #include <QDateTimeEdit>
 #include <QLineEdit>
+#include <QStringList>
 #include <QTextEdit>
 
 
@@ -85,6 +86,8 @@ public:
 
     void SetSettings(const std::initializer_list<std::pair<QComboBox *, QString> > &args);
     QString GetDictionaryValue(const QString& setting_name, const QString& key) const;
+    // Список врачей отделения для фильтра в окне поиска.
+    QStringList Doctors() const;
 
 
 private:

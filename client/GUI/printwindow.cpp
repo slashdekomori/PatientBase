@@ -192,7 +192,7 @@ void PrintWindow::SetCaseContext(int case_id)
 {
     current_case_id_ = case_id;
     skip_close_save_prompt_ = false;
-    ui->SaveToDbButton->setEnabled(false);
+    SetSaveButtonVisible(false);
 }
 
 void PrintWindow::ResetDocumentContext()
@@ -203,7 +203,14 @@ void PrintWindow::ResetDocumentContext()
     alternative_viewed_at_ = QDateTime();
     pending_kind_.clear();
     document_saved_ = false;
-    ui->SaveToDbButton->setEnabled(false);
+    SetSaveButtonVisible(false);
+}
+
+void PrintWindow::SetSaveButtonVisible(bool visible)
+{
+    // Скрытая кнопка не занимает место в нижнем ряду до момента печати истории.
+    ui->SaveToDbButton->setVisible(visible);
+    ui->SaveToDbButton->setEnabled(visible);
 }
 
 void PrintWindow::SetClientBlocked(bool blocked)
@@ -234,10 +241,11 @@ void PrintWindow::BindDocumentFile(const QString& file_path)
     document_saved_ = false;
 
     const bool can_save = pending_case_id_ > 0;
-    ui->SaveToDbButton->setEnabled(can_save);
+    // DOCX ещё не готов: кнопка появится только после "file complite".
+    SetSaveButtonVisible(false);
     ui->PrintButton->setEnabled(true);
     if (can_save) {
-        ui->LoadLable->setText(QString("Файл для сохранения: %1").arg(file_path));
+        ui->LoadLable->setText(QString("Файл истории: %1").arg(file_path));
     } else {
         ui->LoadLable->setText(
             QString("Открыт файл: %1. Случай не сохранён, запись в базу недоступна.")
@@ -510,8 +518,11 @@ void PrintWindow::HandleDocParserOutput()
         QByteArray outputLine = DocParser->readLine();
         QString outputString = QString::fromUtf8(outputLine);
         if (outputString.trimmed() == "file complite") {
-            const bool can_save = pending_case_id_ > 0 && !pending_file_path_.isEmpty();
-            ui->SaveToDbButton->setEnabled(can_save);
+            // Кнопка сохранения в БД появляется только после готовности всей истории.
+            const bool is_history = pending_kind_ == QStringLiteral("ALL_HYSTORY");
+            const bool can_save = is_history && pending_case_id_ > 0 &&
+                                  !pending_file_path_.isEmpty();
+            SetSaveButtonVisible(can_save);
             ui->PrintButton->setEnabled(true);
             if (can_save) {
                 // DocParser печатает "file complite" до открытия DOCX, поэтому existence

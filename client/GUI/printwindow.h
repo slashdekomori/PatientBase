@@ -53,6 +53,8 @@ private:
     };
 
     void ResetDocumentContext();
+    // Кнопка записи в БД появляется только после готовности DOCX всей истории.
+    void SetSaveButtonVisible(bool visible);
     void SetClientBlocked(bool blocked);
     QString AllHystoryFilePath() const;
     void BindDocumentFile(const QString& file_path);

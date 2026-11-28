@@ -8,11 +8,15 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QHelpEvent>
 #include <QMessageBox>
+#include <QMetaType>
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QToolTip>
 #include <QUrl>
 
 namespace {
@@ -111,6 +115,186 @@ void OpenDocument(const QString& file_path)
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(file_path).absoluteFilePath()));
 }
 
+constexpr int kVisibleColumnCount = 32;
+
+QString FormatTooltipDate(const QVariant& value, bool with_time)
+{
+    if (value.metaType().id() == QMetaType::QDate) {
+        return value.toDate().toString(QStringLiteral("dd.MM.yyyy"));
+    }
+    if (value.metaType().id() == QMetaType::QDateTime) {
+        return value.toDateTime().toString(
+            with_time ? QStringLiteral("dd.MM.yyyy hh:mm") : QStringLiteral("dd.MM.yyyy"));
+    }
+
+    const QString text = value.toString().trimmed();
+    if (text.isEmpty()) {
+        return {};
+    }
+    const QDateTime date_time = QDateTime::fromString(text, Qt::ISODate);
+    if (date_time.isValid()) {
+        return date_time.toString(
+            with_time ? QStringLiteral("dd.MM.yyyy hh:mm") : QStringLiteral("dd.MM.yyyy"));
+    }
+    const QDate date = QDate::fromString(text, QStringLiteral("yyyy-MM-dd"));
+    return date.isValid() ? date.toString(QStringLiteral("dd.MM.yyyy")) : text;
+}
+
+QString TooltipValue(const QSqlQueryModel* model, int row,
+                     const QHash<QString, int>& columns, const QString& field)
+{
+    const int column = columns.value(field, -1);
+    if (!model || column < 0 || column >= model->columnCount()) {
+        return {};
+    }
+    return model->data(model->index(row, column), Qt::DisplayRole).toString().trimmed();
+}
+
+void AppendTooltipField(QStringList& lines, const QString& label, const QString& value)
+{
+    if (!value.trimmed().isEmpty()) {
+        lines << QStringLiteral("%1: %2").arg(label, value.trimmed());
+    }
+}
+
+QString JoinTooltipParts(const QStringList& parts)
+{
+    QStringList non_empty;
+    for (const QString& part : parts) {
+        if (!part.trimmed().isEmpty()) {
+            non_empty << part.trimmed();
+        }
+    }
+    return non_empty.join(QStringLiteral("; "));
+}
+
+// Подсказка строится по всем непустым полям строки: это те же данные,
+// что видны в карточке случая, но собранные в один компактный текст.
+QString BuildHistoryTooltip(const QSqlQueryModel* model, int row,
+                            const QHash<QString, int>& columns)
+{
+    if (!model || row < 0 || row >= model->rowCount()) {
+        return {};
+    }
+
+    QStringList lines;
+    const auto value = [&](const QString& field) -> QString {
+        return TooltipValue(model, row, columns, field);
+    };
+    const auto date = [&](const QString& field, bool with_time = false) -> QString {
+        const int column = columns.value(field, -1);
+        if (column < 0 || column >= model->columnCount()) {
+            return {};
+        }
+        return FormatTooltipDate(model->data(model->index(row, column), Qt::DisplayRole), with_time);
+    };
+
+    AppendTooltipField(lines, QStringLiteral("ФИО"), value(QStringLiteral("PatientFIO")));
+    AppendTooltipField(lines, QStringLiteral("Возраст"), value(QStringLiteral("Age")));
+    AppendTooltipField(lines, QStringLiteral("Диагноз"), value(QStringLiteral("BaseDisease")));
+    AppendTooltipField(lines, QStringLiteral("Осложнения"), value(QStringLiteral("Oslojneniya")));
+    AppendTooltipField(lines, QStringLiteral("Сопутствующие заболевания"),
+                       value(QStringLiteral("SoputstvuyushieZabolevaniya")));
+    AppendTooltipField(lines, QStringLiteral("МКБ"), value(QStringLiteral("MKBText")));
+    AppendTooltipField(lines, QStringLiteral("Дата поступления"), date(QStringLiteral("IncomeDate"), true));
+    AppendTooltipField(lines, QStringLiteral("Дата выписки"), date(QStringLiteral("OutComeDate"), true));
+    AppendTooltipField(lines, QStringLiteral("Жалобы"), value(QStringLiteral("Jalobi")));
+    AppendTooltipField(lines, QStringLiteral("Анамнез заболевания"), value(QStringLiteral("AnamnesDisease")));
+    AppendTooltipField(lines, QStringLiteral("Анамнез жизни"), value(QStringLiteral("AnamnesVitae")));
+    AppendTooltipField(lines, QStringLiteral("Дополнительные сведения"),
+                       value(QStringLiteral("DopolnitelnieSvedeniya")));
+
+    // Пустые консультации и обследования не попадают в подсказку: строка
+    // добавляется только если заполнено название или описание, а не одна дата.
+    QStringList observations;
+    const QStringList observation_fields{
+        QStringLiteral("MRTBeforeIncome"), QStringLiteral("RKTBeforeIncome"),
+        QStringLiteral("RgrBeforeIncome"), QStringLiteral("TextBeforeIncome"),
+        QStringLiteral("TextAfterIncome")};
+    for (const QString& field : observation_fields) {
+        observations << value(field);
+    }
+    for (int i = 1; i <= 4; ++i) {
+        const QString suffix = QString::number(i);
+        const QString name = value(QStringLiteral("ConsultationVariant") + suffix);
+        const QString description = value(QStringLiteral("ConsultationText") + suffix);
+        if (name.isEmpty() && description.isEmpty()) {
+            continue;
+        }
+        const QString text = JoinTooltipParts({
+            name,
+            date(QStringLiteral("ConsultationDate") + suffix),
+            description});
+        observations << QStringLiteral("Консультация %1: %2").arg(i).arg(text);
+    }
+    for (int i = 1; i <= 8; ++i) {
+        const QString suffix = QString::number(i);
+        const QString name = value(QStringLiteral("DopObsledovanieVariant") + suffix);
+        const QString description = value(QStringLiteral("DopObsledovanieText") + suffix);
+        if (name.isEmpty() && description.isEmpty()) {
+            continue;
+        }
+        const QString text = JoinTooltipParts({
+            name,
+            date(QStringLiteral("DopObsledovanieDate") + suffix),
+            description});
+        observations << QStringLiteral("Обследование %1: %2").arg(i).arg(text);
+    }
+    AppendTooltipField(lines, QStringLiteral("Обследования"), JoinTooltipParts(observations));
+
+    // Операции, манипуляции и назначения показываем только если заполнено
+    // название или описание; одни даты, номера и анестезия данными не считаются.
+    QStringList operations;
+    for (int i = 1; i <= 2; ++i) {
+        const QString suffix = i == 1 ? QString() : QStringLiteral("2");
+        const QString name = value(QStringLiteral("OperationName") + suffix);
+        const QString description = value(QStringLiteral("OperationProtocol") + suffix);
+        if (name.isEmpty() && description.isEmpty()) {
+            continue;
+        }
+        const QString text = JoinTooltipParts({
+            value(QStringLiteral("OperationNumber") + suffix),
+            name,
+            date(QStringLiteral("OperationBegin") + suffix, true),
+            date(QStringLiteral("OperationEnd") + suffix, true),
+            description});
+        operations << QStringLiteral("Операция %1: %2").arg(i).arg(text);
+    }
+    AppendTooltipField(lines, QStringLiteral("Операции"), operations.join(QStringLiteral("\n")));
+
+    for (int i = 1; i <= 5; ++i) {
+        const QString suffix = QString::number(i);
+        const QString name = value(QStringLiteral("ManipulationVariant") + suffix);
+        const QString description = value(QStringLiteral("ManipulationText") + suffix);
+        if (name.isEmpty() && description.isEmpty()) {
+            continue;
+        }
+        const QString text = JoinTooltipParts({
+            name,
+            description,
+            value(QStringLiteral("ManipulationAnestesiya") + suffix),
+            date(QStringLiteral("ManipulationDate") + suffix, true)});
+        lines << QStringLiteral("Манипуляция %1: %2").arg(i).arg(text);
+    }
+
+    for (int i = 1; i <= 9; ++i) {
+        const QString suffix = QString::number(i);
+        const QString name = value(QStringLiteral("MedicineVariant") + suffix);
+        const QString description = value(QStringLiteral("MethodOfAdministrationMedicine") + suffix);
+        if (name.isEmpty() && description.isEmpty()) {
+            continue;
+        }
+        const QString text = JoinTooltipParts({
+            name,
+            description,
+            date(QStringLiteral("MedicinePurposeDate") + suffix),
+            date(QStringLiteral("MedicineCancelDate") + suffix)});
+        lines << QStringLiteral("Назначенный препарат %1: %2").arg(i).arg(text);
+    }
+
+    return lines.join(QStringLiteral("\n"));
+}
+
 } // namespace
 
 
@@ -127,15 +311,38 @@ SearchWindow::SearchWindow(QWidget *parent,
 {
     ui->setupUi(this);
 
+    // Подсказка по строке строится на стороне клиента через eventFilter таблицы.
+    ui->tableView->viewport()->installEventFilter(this);
+
+    // Фильтр врачей заполняется из настроек отделения; "Все врачи" уже есть в UI.
+    // В конструкторе имя parent занимает параметр QWidget*, поэтому берём
+    // родителя напрямую из параметра, а не через QObject::parent().
+    if (auto* main_window = qobject_cast<DataBase*>(parent)) {
+        for (const QString& doctor : main_window->settings_setter_.Doctors()) {
+            const QString name = doctor.trimmed();
+            if (!name.isEmpty() && ui->DoctorFilter->findText(name) < 0) {
+                ui->DoctorFilter->addItem(name);
+            }
+        }
+    }
+
     SetTableViewSettings();
     connect(ui->SearchLine, &QLineEdit::returnPressed, this, &SearchWindow::FilterData);
     connect(ui->SearchLine, &QLineEdit::textChanged, this, &SearchWindow::IfEmptySelectAll);
     connect(ui->ShowAll, &QCheckBox::stateChanged, this, &SearchWindow::IfEmptySelectAll);
+    // Смена врача сразу перезапрашивает таблицу с учётом текущего поискового текста.
+    connect(ui->DoctorFilter, &QComboBox::currentTextChanged,
+            this, &SearchWindow::DoctorFilterChanged);
     ConnectButtons();
 }
 
 SearchWindow::~SearchWindow() {
     delete ui;
+}
+
+void SearchWindow::RefreshData() {
+    // При открытии окна повторяем то же действие, что делает Enter в строке поиска.
+    FilterData();
 }
 
 void SearchWindow::SetTableViewSettings() {
@@ -250,6 +457,73 @@ void SearchWindow::SelectWithLimit(const QString& filter = "") {
                                 {"RgrBeforeIncome"},
                                 {"TextBeforeIncome"}};
 
+    // Колонки только для подсказки добавляем в конец, чтобы не сбить индексы
+    // видимых столбцов, заголовки и получение строки по нулевому столбцу.
+    const QVector<QString> tooltip_columns = {
+        QStringLiteral("TextAfterIncome"),
+        QStringLiteral("OperationNumber"), QStringLiteral("OperationBegin"),
+        QStringLiteral("OperationEnd"),
+        QStringLiteral("OperationNumber2"), QStringLiteral("OperationBegin2"),
+        QStringLiteral("OperationEnd2"),
+        QStringLiteral("ManipulationAnestesiya1"), QStringLiteral("ManipulationDate1"),
+        QStringLiteral("ManipulationVariant2"), QStringLiteral("ManipulationText2"),
+        QStringLiteral("ManipulationAnestesiya2"), QStringLiteral("ManipulationDate2"),
+        QStringLiteral("ManipulationVariant3"), QStringLiteral("ManipulationText3"),
+        QStringLiteral("ManipulationAnestesiya3"), QStringLiteral("ManipulationDate3"),
+        QStringLiteral("ManipulationVariant4"), QStringLiteral("ManipulationText4"),
+        QStringLiteral("ManipulationAnestesiya4"), QStringLiteral("ManipulationDate4"),
+        QStringLiteral("ManipulationVariant5"), QStringLiteral("ManipulationText5"),
+        QStringLiteral("ManipulationAnestesiya5"), QStringLiteral("ManipulationDate5"),
+        QStringLiteral("ConsultationVariant1"), QStringLiteral("ConsultationText1"),
+        QStringLiteral("ConsultationDate1"),
+        QStringLiteral("ConsultationVariant2"), QStringLiteral("ConsultationText2"),
+        QStringLiteral("ConsultationDate2"),
+        QStringLiteral("ConsultationVariant3"), QStringLiteral("ConsultationText3"),
+        QStringLiteral("ConsultationDate3"),
+        QStringLiteral("ConsultationVariant4"), QStringLiteral("ConsultationText4"),
+        QStringLiteral("ConsultationDate4"),
+        QStringLiteral("DopObsledovanieVariant1"), QStringLiteral("DopObsledovanieText1"),
+        QStringLiteral("DopObsledovanieDate1"),
+        QStringLiteral("DopObsledovanieVariant2"), QStringLiteral("DopObsledovanieText2"),
+        QStringLiteral("DopObsledovanieDate2"),
+        QStringLiteral("DopObsledovanieVariant3"), QStringLiteral("DopObsledovanieText3"),
+        QStringLiteral("DopObsledovanieDate3"),
+        QStringLiteral("DopObsledovanieVariant4"), QStringLiteral("DopObsledovanieText4"),
+        QStringLiteral("DopObsledovanieDate4"),
+        QStringLiteral("DopObsledovanieVariant5"), QStringLiteral("DopObsledovanieText5"),
+        QStringLiteral("DopObsledovanieDate5"),
+        QStringLiteral("DopObsledovanieVariant6"), QStringLiteral("DopObsledovanieText6"),
+        QStringLiteral("DopObsledovanieDate6"),
+        QStringLiteral("DopObsledovanieVariant7"), QStringLiteral("DopObsledovanieText7"),
+        QStringLiteral("DopObsledovanieDate7"),
+        QStringLiteral("DopObsledovanieVariant8"), QStringLiteral("DopObsledovanieText8"),
+        QStringLiteral("DopObsledovanieDate8"),
+        QStringLiteral("MedicineVariant1"), QStringLiteral("MedicinePurposeDate1"),
+        QStringLiteral("MedicineCancelDate1"), QStringLiteral("MethodOfAdministrationMedicine1"),
+        QStringLiteral("MedicineVariant2"), QStringLiteral("MedicinePurposeDate2"),
+        QStringLiteral("MedicineCancelDate2"), QStringLiteral("MethodOfAdministrationMedicine2"),
+        QStringLiteral("MedicineVariant3"), QStringLiteral("MedicinePurposeDate3"),
+        QStringLiteral("MedicineCancelDate3"), QStringLiteral("MethodOfAdministrationMedicine3"),
+        QStringLiteral("MedicineVariant4"), QStringLiteral("MedicinePurposeDate4"),
+        QStringLiteral("MedicineCancelDate4"), QStringLiteral("MethodOfAdministrationMedicine4"),
+        QStringLiteral("MedicineVariant5"), QStringLiteral("MedicinePurposeDate5"),
+        QStringLiteral("MedicineCancelDate5"), QStringLiteral("MethodOfAdministrationMedicine5"),
+        QStringLiteral("MedicineVariant6"), QStringLiteral("MedicinePurposeDate6"),
+        QStringLiteral("MedicineCancelDate6"), QStringLiteral("MethodOfAdministrationMedicine6"),
+        QStringLiteral("MedicineVariant7"), QStringLiteral("MedicinePurposeDate7"),
+        QStringLiteral("MedicineCancelDate7"), QStringLiteral("MethodOfAdministrationMedicine7"),
+        QStringLiteral("MedicineVariant8"), QStringLiteral("MedicinePurposeDate8"),
+        QStringLiteral("MedicineCancelDate8"), QStringLiteral("MethodOfAdministrationMedicine8"),
+        QStringLiteral("MedicineVariant9"), QStringLiteral("MedicinePurposeDate9"),
+        QStringLiteral("MedicineCancelDate9"), QStringLiteral("MethodOfAdministrationMedicine9")};
+    columns.append(tooltip_columns);
+
+    // Имена колонок нужны подсказке, чтобы не зависеть от порядка SELECT.
+    column_indexes_.clear();
+    for (int i = 0; i < columns.size(); ++i) {
+        column_indexes_.insert(columns.at(i), i);
+    }
+
     QString query("SELECT ");
     for (const auto& word : columns) {
         query.append(word + ",");
@@ -275,45 +549,65 @@ void SearchWindow::SelectWithLimit(const QString& filter = "") {
     sql_query.finish();
     model_->setQuery(query);
 
+    // Скрываем служебные колонки после установки модели, иначе заголовок
+    // сбросит флаги скрытых секций при первом запросе.
+    for (int column = kVisibleColumnCount; column < columns.size(); ++column) {
+        ui->tableView->setColumnHidden(column, true);
+    }
 }
 
 void SearchWindow::IfEmptySelectAll() {
     if (ui->SearchLine->text().isEmpty()) {
-        SelectWithLimit("");
+        // Даже при пустом поиске сохраняем выбранный фильтр по врачу.
+        SelectWithLimit(BuildFilter());
     }
 
 }
 
 void SearchWindow::FilterData() {
+    // Enter в строке поиска: текстовый поиск и выбор врача работают вместе.
+    SelectWithLimit(BuildFilter());
+}
 
-    auto searchTerm = ui->SearchLine->text().trimmed();
-    // Проверка на пустой поисковый запрос
-    if (searchTerm.isEmpty()) {
-        // Если поисковой запрос пустой, сбрасываем фильтр
-        SelectWithLimit("");
-        return;
+QString SearchWindow::BuildFilter() const
+{
+    QStringList search_conditions;
+    const QString searchTerm = ui->SearchLine->text().trimmed();
+    if (!searchTerm.isEmpty()) {
+        // Экранируем кавычки, чтобы поисковый текст не ломал SQL-запрос.
+        QString escaped_term = searchTerm.split(" ").join("%");
+        escaped_term.replace("'", "''");
+
+        // Список столбцов для поиска
+        const QStringList columns = {
+            "PatientFIO", "BaseDisease", "MKBTEXT", "OperationProtocol",
+            "OperationName", "OperationProtocol2", "OperationName2"
+        };
+
+        // Условия поиска объединяются через OR.
+        for (const QString& column : columns) {
+            search_conditions << QString("%1 ILIKE '%%2%'").arg(column, escaped_term);
+        }
+    }
+    const QString search_filter = search_conditions.join(" OR ");
+
+    const QString doctor = ui->DoctorFilter->currentText().trimmed();
+    if (doctor.isEmpty() || doctor == QStringLiteral("Все врачи")) {
+        return search_filter;
     }
 
-    auto search_term_splited = searchTerm.split(" ");
-    searchTerm = search_term_splited.join("%");
-
-    // Список столбцов для поиска
-    const QStringList columns = {
-        "PatientFIO", "BaseDisease", "MKBTEXT", "OperationProtocol",
-        "OperationName", "OperationProtocol2", "OperationName2"
-    };
-
-    // Сбор условий фильтрации
-    QStringList conditions;
-    for (const QString& column : columns) {
-        conditions << QString("%1 ILIKE '%%2%'").arg(column, searchTerm);
+    // Выбранный врач добавляется через И, а не через ИЛИ с текстовым поиском.
+    QString escaped_doctor = doctor;
+    escaped_doctor.replace("'", "''");
+    if (search_filter.isEmpty()) {
+        return QStringLiteral("DoctorName = '%1'").arg(escaped_doctor);
     }
+    return QStringLiteral("(%1) AND DoctorName = '%2'").arg(search_filter, escaped_doctor);
+}
 
-    // Объединяем условия с помощью OR
-    QString filter = conditions.join(" OR ");
-
-    SelectWithLimit(filter);
-
+void SearchWindow::DoctorFilterChanged() {
+    // Смена врача сразу обновляет таблицу, в том числе при пустом поиске.
+    SelectWithLimit(BuildFilter());
 }
 
 void SearchWindow::OpenCaseButtonClicked() {
@@ -334,28 +628,14 @@ void SearchWindow::MakeCopyButtonClicked() {
         return;
     }
     auto data_map = GetDataMapFromIndex(index.value());
-    //удалим айди из мапы, чтобы создался новый случай
+    // Удалим айди из мапы, чтобы создался новый случай.
     data_map.erase("id");
-
-    // удалим некоторые поля, которые не должны повторяться
-    data_map["ListNetrudosposobnosti"] = "не нуждается";
-    data_map["Height"] = "";
-    data_map["Weight"] = "";
-    data_map["Adress"] = "";
-    data_map["Allergies"] = "отрицает";
-    data_map["Age"] = "";
-    data_map["AnamnesVitae"] = "ребенок от нормально протекавшей беременности и родов. "
-                               "Растёт и развивается соответственно возрасту. Болезнью Боткина не болел. "
-                               "Активного туберкулеза в семье нет. Прививки по календарю. Внутривенные гемотрансфузии не производились. На диспансерном учете не состоит.";
-    data_map["HystoryNumber"] = "";
-    data_map["PatientFIO"] = "";
-    data_map["BloudGroup"] = "не определялась";
-    data_map["KelFactor"] = "не определялся";
-    data_map["OperationNumber"] = "";
-    data_map["OperationNumber2"] = "";
 
     auto main_window = qobject_cast<DataBase*>(parent());
     main_window->FillForms(std::move(data_map));
+    // Сначала загрузили исходные данные, затем применяем общие правила копии:
+    // очистка полей без подстановки новой даты поступления.
+    main_window->ApplyCaseCopyDefaults();
     // hide();
     close();
 }
@@ -450,4 +730,30 @@ void SearchWindow::ConnectButtons() {
     connect(ui->OpenCase, &QPushButton::clicked, this, &SearchWindow::OpenCaseButtonClicked);
     connect(ui->MakeCopyCase, &QPushButton::clicked, this, &SearchWindow::MakeCopyButtonClicked);
     connect(ui->DeleteCaseButton, &QPushButton::clicked, this, &SearchWindow::DeleteCaseButtonClicked);
+}
+
+bool SearchWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == ui->tableView->viewport() && event->type() == QEvent::ToolTip) {
+        auto* help_event = static_cast<QHelpEvent*>(event);
+        const QModelIndex index = ui->tableView->indexAt(help_event->pos());
+        if (index.isValid()) {
+            const QString tooltip = BuildHistoryTooltip(model_, index.row(), column_indexes_);
+            if (!tooltip.isEmpty()) {
+                // Расширяем подсказку по горизонтали: HTML-таблица задаёт фиксированную
+                // ширину, чтобы длинные строки карточки не сжимались в узкий столбец.
+                QString escaped_tooltip = tooltip.toHtmlEscaped();
+                escaped_tooltip.replace(QStringLiteral("\n"), QStringLiteral("<br>"));
+                const QString rich_tooltip = QStringLiteral(
+                    "<table width=\"850\"><tr><td>%1</td></tr></table>")
+                    .arg(escaped_tooltip);
+                QToolTip::showText(help_event->globalPos(), rich_tooltip,
+                                   ui->tableView->viewport(), ui->tableView->visualRect(index));
+                return true;
+            }
+        }
+        QToolTip::hideText();
+        return true;
+    }
+    return QDialog::eventFilter(watched, event);
 }

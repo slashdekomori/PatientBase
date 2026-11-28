@@ -361,6 +361,13 @@ QString SettingsSetter::GetDictionaryValue(const QString& setting_name, const QS
     return value_it->second;
 }
 
+QStringList SettingsSetter::Doctors() const
+{
+    // Возвращаем список врачей отделения, загруженный из DepartmentInfo.json.
+    const auto it = settings_map.find(QStringLiteral("доктора"));
+    return it == settings_map.end() ? QStringList() : it->second;
+}
+
 SettingsSetter::SettingsSetter() {
     QDir dir(QCoreApplication::applicationDirPath());
     QString settings_dir = dir.filePath("Sources_files/DepartmentInfo.json");

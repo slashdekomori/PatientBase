@@ -82,6 +82,7 @@ private:
 
     //Функции===========================================================
     void FillForms(std::unordered_map<QString, QVariant>&& widgets_data);
+    void ApplyCaseCopyDefaults();
     void SetCompletters();
     void ConnectAll();
     void ConnectButtons();
