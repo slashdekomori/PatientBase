@@ -329,7 +329,8 @@ SearchWindow::SearchWindow(QWidget *parent,
     SetTableViewSettings();
     connect(ui->SearchLine, &QLineEdit::returnPressed, this, &SearchWindow::FilterData);
     connect(ui->SearchLine, &QLineEdit::textChanged, this, &SearchWindow::IfEmptySelectAll);
-    connect(ui->ShowAll, &QCheckBox::stateChanged, this, &SearchWindow::IfEmptySelectAll);
+    // Чекбокс должен перезапрашивать таблицу и при непустом поиске.
+    connect(ui->ShowAll, &QCheckBox::stateChanged, this, &SearchWindow::RefreshData);
     // Смена врача сразу перезапрашивает таблицу с учётом текущего поискового текста.
     connect(ui->DoctorFilter, &QComboBox::currentTextChanged,
             this, &SearchWindow::DoctorFilterChanged);
@@ -382,11 +383,15 @@ void SearchWindow::SetTableViewSettings() {
     model_->setHeaderData(25, Qt::Horizontal, "Операция протокол");
     model_->setHeaderData(26, Qt::Horizontal, "Операция 2 название");
     model_->setHeaderData(27, Qt::Horizontal, "Операция 2 протокол");
+    model_->setHeaderData(28, Qt::Horizontal, "МРТ до поступления");
+    model_->setHeaderData(29, Qt::Horizontal, "РКТ до поступления");
+    model_->setHeaderData(30, Qt::Horizontal, "Рентген до поступления");
+    model_->setHeaderData(31, Qt::Horizontal, "Текст до поступления");
 
 
 
     // Установка ширины столбцов по умолчанию
-    ui->tableView->setColumnWidth(0, 0);
+    ui->tableView->setColumnHidden(0, true);
     ui->tableView->setColumnWidth(1, 65);
     ui->tableView->setColumnWidth(2, 700);
     ui->tableView->setColumnWidth(3, 70);
@@ -546,11 +551,18 @@ void SearchWindow::SelectWithLimit(const QString& filter = "") {
         QMessageBox::warning(this, "Ошибка", sql_query.lastError().text());
         return;
     }
-    sql_query.finish();
-    model_->setQuery(query);
+
+    // Передаём уже выполненный запрос в модель: повторно SQL не выполняется.
+    // Перегрузка с QSqlQuery&& доступна с Qt 6.2 и не помечена устаревшей.
+    model_->setQuery(std::move(sql_query));
+    if (model_->lastError().isValid()) {
+        QMessageBox::warning(this, "Ошибка", model_->lastError().text());
+        return;
+    }
 
     // Скрываем служебные колонки после установки модели, иначе заголовок
     // сбросит флаги скрытых секций при первом запросе.
+    ui->tableView->setColumnHidden(0, true);
     for (int column = kVisibleColumnCount; column < columns.size(); ++column) {
         ui->tableView->setColumnHidden(column, true);
     }
@@ -596,13 +608,16 @@ QString SearchWindow::BuildFilter() const
         return search_filter;
     }
 
-    // Выбранный врач добавляется через И, а не через ИЛИ с текстовым поиском.
+    // Выбранный врач добавляется через И. Сравнение нормализует регистр
+    // и краевые пробелы, чтобы имена в БД и в настройках совпадали.
     QString escaped_doctor = doctor;
     escaped_doctor.replace("'", "''");
+    const QString doctor_condition =
+        QStringLiteral("lower(trim(DoctorName)) = lower(trim('%1'))").arg(escaped_doctor);
     if (search_filter.isEmpty()) {
-        return QStringLiteral("DoctorName = '%1'").arg(escaped_doctor);
+        return doctor_condition;
     }
-    return QStringLiteral("(%1) AND DoctorName = '%2'").arg(search_filter, escaped_doctor);
+    return QStringLiteral("(%1) AND %2").arg(search_filter, doctor_condition);
 }
 
 void SearchWindow::DoctorFilterChanged() {
@@ -706,7 +721,8 @@ void SearchWindow::DeleteCaseButtonClicked() {
     if (!sql_table_.DeleteRowById(case_id)) {
         return;
     }
-    SelectWithLimit("");
+    // После удаления сохраняем текущий поиск и выбранного врача.
+    RefreshData();
 }
 
 
