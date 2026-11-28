@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QSqlQueryModel>
 #include <QSqlTableModel>
+#include <QVariantList>
 
 #include "SQLTable/sqltable.h"
 #include "Common/common.h"
@@ -14,6 +15,7 @@ class SearchWindow;
 }
 
 class CaseDocumentRepository;
+class QLabel;
 
 class SearchWindow : public QDialog
 {
@@ -46,15 +48,22 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    // Фильтр поиска хранится вместе со значениями для bindValue:
+    // так пользовательский текст никогда не попадает в SQL как код.
+    struct SearchFilter {
+        QString sql;
+        QVariantList values;
+    };
+
     Ui::SearchWindow *ui;
 
     std::optional<QModelIndex> GetCurrentIndex();
     std::unordered_map<QString, QVariant> GetDataMapFromIndex(const QModelIndex& index);
     void ConnectButtons();
     void SetTableViewSettings();
-    // Общий фильтр: текстовый поиск И выбранный врач.
-    QString BuildFilter() const;
-    void SelectWithLimit(const QString& filter);
+    // Общий фильтр: текстовый поиск И выбранный врач, значения — через bindValue.
+    SearchFilter BuildFilter() const;
+    void SelectWithLimit(const SearchFilter& filter);
 
     SQLTable& sql_table_;
     const MKBMap& mkb_map_;
@@ -62,6 +71,7 @@ private:
     // QSqlTableModel* model_;
     QSqlQueryModel* model_;
     QHash<QString, int> column_indexes_;
+    QLabel* found_label_ = nullptr;
 };
 
 #endif // SEARCHWINDOW_H

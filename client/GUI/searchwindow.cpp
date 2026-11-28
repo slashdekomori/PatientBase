@@ -12,12 +12,14 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHelpEvent>
+#include <QLabel>
 #include <QMessageBox>
 #include <QMetaType>
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QToolTip>
 #include <QUrl>
+#include <QVariantList>
 
 namespace {
 
@@ -108,6 +110,47 @@ bool WriteDocumentToFile(const QByteArray& content,
     }
     file.close();
     return true;
+}
+
+// Фраза в кавычках ищется целиком, остальные слова — по отдельности.
+QStringList ParseSearchWords(const QString& text)
+{
+    QStringList words;
+    QString current;
+    bool in_quotes = false;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch == '"') {
+            if (in_quotes && !current.isEmpty()) {
+                words << current;
+                current.clear();
+            }
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if (!in_quotes && ch.isSpace()) {
+            if (!current.isEmpty()) {
+                words << current;
+                current.clear();
+            }
+            continue;
+        }
+        current.append(ch);
+    }
+    if (!current.isEmpty()) {
+        words << current;
+    }
+    return words;
+}
+
+// Символы ILIKE-шаблона в пользовательском тексте должны искаться буквально.
+QString EscapeLikePattern(const QString& word)
+{
+    QString escaped = word;
+    escaped.replace('\\', QStringLiteral("\\\\"));
+    escaped.replace('%', QStringLiteral("\\%"));
+    escaped.replace('_', QStringLiteral("\\_"));
+    return escaped;
 }
 
 void OpenDocument(const QString& file_path)
@@ -326,6 +369,11 @@ SearchWindow::SearchWindow(QWidget *parent,
         }
     }
 
+    // Счётчик создаём в коде: рядом со строкой поиска, без правки .ui.
+    found_label_ = new QLabel(this);
+    found_label_->setObjectName(QStringLiteral("FoundLabel"));
+    ui->horizontalLayout->addWidget(found_label_);
+
     SetTableViewSettings();
     connect(ui->SearchLine, &QLineEdit::returnPressed, this, &SearchWindow::FilterData);
     connect(ui->SearchLine, &QLineEdit::textChanged, this, &SearchWindow::IfEmptySelectAll);
@@ -334,6 +382,9 @@ SearchWindow::SearchWindow(QWidget *parent,
     // Смена врача сразу перезапрашивает таблицу с учётом текущего поискового текста.
     connect(ui->DoctorFilter, &QComboBox::currentTextChanged,
             this, &SearchWindow::DoctorFilterChanged);
+    // Двойной клик по строке открывает случай так же, как кнопка «открыть».
+    connect(ui->tableView, &QTableView::doubleClicked,
+            this, &SearchWindow::OpenCaseButtonClicked);
     ConnectButtons();
 }
 
@@ -349,7 +400,7 @@ void SearchWindow::RefreshData() {
 void SearchWindow::SetTableViewSettings() {
 
     model_ = new QSqlQueryModel(this);
-    SelectWithLimit("");
+    SelectWithLimit(SearchFilter{});
     ui->tableView->setModel(model_);
 
     // Запрет редактирования ячеек
@@ -427,7 +478,7 @@ void SearchWindow::SetTableViewSettings() {
 
 }
 
-void SearchWindow::SelectWithLimit(const QString& filter = "") {
+void SearchWindow::SelectWithLimit(const SearchFilter& filter) {
 
     QVector<QString> columns = {{"id"},
                                 { "HystoryNumber"},
@@ -536,17 +587,20 @@ void SearchWindow::SelectWithLimit(const QString& filter = "") {
     query.chop(1);
 
 
-    if (filter.isEmpty()) {
-        query.append(" FROM DataBase ORDER BY id DESC ");
-    } else {
-        query.append(QString(" FROM DataBase WHERE %1 ORDER BY id DESC ").arg(filter));
+    query.append(QStringLiteral(" FROM DataBase"));
+    if (!filter.sql.isEmpty()) {
+        query.append(QStringLiteral(" WHERE ") + filter.sql);
     }
+    query.append(QStringLiteral(" ORDER BY id DESC "));
     if (!ui->ShowAll->isChecked()) {
-        query.append("LIMIT 100");
+        query.append(QStringLiteral("LIMIT 100"));
     }
 
     QSqlQuery sql_query(sql_table_.GetDataBase());
     sql_query.prepare(std::move(query));
+    for (const QVariant& value : filter.values) {
+        sql_query.addBindValue(value);
+    }
     if (!sql_query.exec()) {
         QMessageBox::warning(this, "Ошибка", sql_query.lastError().text());
         return;
@@ -566,6 +620,14 @@ void SearchWindow::SelectWithLimit(const QString& filter = "") {
     for (int column = kVisibleColumnCount; column < columns.size(); ++column) {
         ui->tableView->setColumnHidden(column, true);
     }
+
+    // Счётчик отражает строк, реально загруженных в таблицу.
+    if (found_label_) {
+        const QString limit_note = ui->ShowAll->isChecked()
+            ? QString() : QStringLiteral(" (первые 100)");
+        found_label_->setText(QStringLiteral("Найдено: %1%2")
+                                  .arg(model_->rowCount()).arg(limit_note));
+    }
 }
 
 void SearchWindow::IfEmptySelectAll() {
@@ -581,43 +643,42 @@ void SearchWindow::FilterData() {
     SelectWithLimit(BuildFilter());
 }
 
-QString SearchWindow::BuildFilter() const
+SearchWindow::SearchFilter SearchWindow::BuildFilter() const
 {
-    QStringList search_conditions;
+    SearchFilter filter;
+    QStringList conditions;
     const QString searchTerm = ui->SearchLine->text().trimmed();
-    if (!searchTerm.isEmpty()) {
-        // Экранируем кавычки, чтобы поисковый текст не ломал SQL-запрос.
-        QString escaped_term = searchTerm.split(" ").join("%");
-        escaped_term.replace("'", "''");
 
-        // Список столбцов для поиска
+    // Каждое слово должно найтись хотя бы в одной из колонок; слова
+    // объединяются через И. Фраза в кавычках ищется как одно слово.
+    const QStringList words = ParseSearchWords(searchTerm);
+    if (!words.isEmpty()) {
         const QStringList columns = {
-            "PatientFIO", "BaseDisease", "MKBTEXT", "OperationProtocol",
-            "OperationName", "OperationProtocol2", "OperationName2"
+            QStringLiteral("PatientFIO"), QStringLiteral("BaseDisease"),
+            QStringLiteral("MKBText"), QStringLiteral("OperationProtocol"),
+            QStringLiteral("OperationName"), QStringLiteral("OperationProtocol2"),
+            QStringLiteral("OperationName2")
         };
 
-        // Условия поиска объединяются через OR.
-        for (const QString& column : columns) {
-            search_conditions << QString("%1 ILIKE '%%2%'").arg(column, escaped_term);
+        for (const QString& word : words) {
+            QStringList word_conditions;
+            for (const QString& column : columns) {
+                word_conditions << QStringLiteral("%1 ILIKE ? ESCAPE '\\'").arg(column);
+                filter.values << QStringLiteral("%%1%").arg(EscapeLikePattern(word));
+            }
+            conditions << QStringLiteral("(%1)").arg(word_conditions.join(QStringLiteral(" OR ")));
         }
     }
-    const QString search_filter = search_conditions.join(" OR ");
 
     const QString doctor = ui->DoctorFilter->currentText().trimmed();
-    if (doctor.isEmpty() || doctor == QStringLiteral("Все врачи")) {
-        return search_filter;
+    if (!doctor.isEmpty() && doctor != QStringLiteral("Все врачи")) {
+        // Врач добавляется через И. Регистр и краевые пробелы не важны.
+        conditions << QStringLiteral("lower(trim(DoctorName)) = lower(trim(?))");
+        filter.values << doctor;
     }
 
-    // Выбранный врач добавляется через И. Сравнение нормализует регистр
-    // и краевые пробелы, чтобы имена в БД и в настройках совпадали.
-    QString escaped_doctor = doctor;
-    escaped_doctor.replace("'", "''");
-    const QString doctor_condition =
-        QStringLiteral("lower(trim(DoctorName)) = lower(trim('%1'))").arg(escaped_doctor);
-    if (search_filter.isEmpty()) {
-        return doctor_condition;
-    }
-    return QStringLiteral("(%1) AND %2").arg(search_filter, doctor_condition);
+    filter.sql = conditions.join(QStringLiteral(" AND "));
+    return filter;
 }
 
 void SearchWindow::DoctorFilterChanged() {
