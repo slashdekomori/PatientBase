@@ -597,20 +597,17 @@ bool PrintWindow::ConfirmCloseAndSave()
     ask.setWindowTitle("Закрытие окна печати");
     ask.setText(QStringLiteral("Отправить файл в базу данных или оставить локально?\n\n%1")
                     .arg(info.absoluteFilePath()));
+    // Закрытие окна печати не должно блокироваться кнопкой «Отмена»:
+    // пользователь выбирает только судьбу файла — в базу или оставить локально.
     QAbstractButton* save = ask.addButton("Отправить в базу", QMessageBox::AcceptRole);
-    QAbstractButton* keep_local = ask.addButton("Оставить локально", QMessageBox::RejectRole);
-    QAbstractButton* cancel_close = ask.addButton("Отмена", QMessageBox::ActionRole);
+    ask.addButton("Оставить локально", QMessageBox::RejectRole);
     ask.exec();
 
     if (ask.clickedButton() == save) {
         return SaveToDatabase();
     }
-    if (ask.clickedButton() == keep_local) {
-        return true;
-    }
-    if (ask.clickedButton() == cancel_close) {
-        return false;
-    }
+    // Esc, крестик в самом вопросе и «Оставить локально» означают одно —
+    // закрыть окно, не сохраняя документ в базу.
     return true;
 }
 
