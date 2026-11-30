@@ -226,6 +226,9 @@ def is_need_to_change_patient_condition(data):
 
 
 def parse_current_patient_condition(data, index, max_diary_index):
+    # CurrentPatientCondition уже посчитан C++ для каждого дневника.
+    if data.get("RandomizedInClient") and "CurrentPatientCondition" in data:
+        return
     if is_need_to_change_patient_condition(data):
         stages = Constants.get_condition_degries(data)
         stage = Constants.get_condition_stage(data, index, max_diary_index)
@@ -244,6 +247,10 @@ def parse_current_nevrologic_status(data):
 
 
 def parse_current_date_for_conservative_diary(data, date):
+    # Дата и минуты дневника уже сгенерированы клиентом.
+    if data.get("RandomizedInClient") and "CurrentDiaryDate_rus" in data:
+        return
+
     valid_minutes = list(range(15, 46, 5))
     random_minutes = random.choice(valid_minutes)
     operation1_date = common.parse_operation_begin_date(data, "")
@@ -261,6 +268,10 @@ def parse_current_date_for_conservative_diary(data, date):
 
 
 def parse_current_date_for_postoperation_diary(data, date, index):
+    # Дата и минуты дневника уже сгенерированы клиентом.
+    if data.get("RandomizedInClient") and "CurrentDiaryDate_rus" in data:
+        return
+
     valid_minutes = list(range(15, 46, 5))
     random_minutes = random.choice(valid_minutes)
     new_date = date.replace(hour=8, minute=random_minutes)

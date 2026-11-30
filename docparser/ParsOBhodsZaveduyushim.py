@@ -6,8 +6,13 @@ import Constants
 from docxtpl import DocxTemplate
 
 
-def ParseObhodSZaveduyushim(data):
-    ShablonObhoda = DocxTemplate(Constants.PATH_TO_ROUND_EXAMINATION_TEMPLATE)
+def ParseObhodSZaveduyushim(data, template=None):
+    # render_documents() передаёт уже созданный шаблон для new_subdoc().
+    ShablonObhoda = (
+        template
+        if template is not None
+        else DocxTemplate(Constants.PATH_TO_ROUND_EXAMINATION_TEMPLATE)
+    )
 
     common.parse_random_vital(data)
     common.parse_obsledovaniya_do_postupleniya(data)

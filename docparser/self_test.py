@@ -76,6 +76,7 @@ def dry_render():
     """Временно подменить рендеринг DOCX заглушкой."""
     modules = [
         common,
+        DocParser,
         ParseDiaries,
         ParsPervichniyOsmotr,
         ParsOBhodsZaveduyushim,
@@ -122,7 +123,10 @@ def run_pipeline(data):
     common.parse_birthday_date(data)
     common.parse_treatment_in_stacionare(data)
     common.parse_all_dates_in_rus(data)
-    common.print_hystory(data, Path("dummy.docx"))
+    if data.get("documents"):
+        DocParser.render_documents(data, Path("dummy.docx"))
+    else:
+        common.print_hystory(data, Path("dummy.docx"))
 
 
 class Report:
@@ -347,6 +351,45 @@ def check_condition_dynamics():
     return "PatientCondition не тронут"
 
 
+def check_document_contract():
+    """Проверить новый контракт documents[] без реального рендера DOCX."""
+    data = {
+        "PatientFIO": "Тестов Тест",
+        "print_settings": ["ALL_HYSTORY"],
+        "documents": [
+            {
+                "kind": "FirstExamination",
+                "template": "a.docx",
+                "vital_seed": 11,
+                "data": {"PatientFIO": "Тестов Тест", "RandomizedInClient": True},
+            },
+            {
+                "kind": "Epicrisis",
+                "template": "b.docx",
+                "vital_seed": 22,
+                "data": {"PatientFIO": "Тестов Тест", "RandomizedInClient": True},
+            },
+        ],
+    }
+    seen = []
+    original_finalize = DocParser.finalize_document
+    DocParser.finalize_document = (
+        lambda entry, document_data, template: seen.append(entry["kind"])
+    )
+    try:
+        with dry_render():
+            DocParser.render_documents(data, Path("dummy.docx"))
+    finally:
+        DocParser.finalize_document = original_finalize
+
+    expect_equal(
+        seen,
+        ["Epicrisis", "FirstExamination"],
+        "порядок обхода documents[]",
+    )
+    return "documents[] связывается от позднего документа к раннему"
+
+
 def verify_case(data):
     original_condition = data["PatientCondition"]
     with dry_render():
@@ -368,8 +411,26 @@ def verify_case(data):
     )
 
     if "ALL_HYSTORY" in data["print_settings"]:
-        expect("CurrentPatientCondition" in data, "CurrentPatientCondition не создан")
-        return f"состояние: {data['CurrentPatientCondition']}"
+        documents = data.get("documents", [])
+        diary_documents = [
+            entry for entry in documents
+            if entry.get("kind") in ("ConservativeDiary", "PostOperationDiary")
+        ]
+        condition = data.get("CurrentPatientCondition")
+        if condition is None and diary_documents:
+            condition = diary_documents[0].get("data", {}).get("CurrentPatientCondition")
+        expect(condition is not None, "CurrentPatientCondition не создан")
+        for diary in diary_documents:
+            expect("diary_seed" in diary, "у дневника нет сида для повторяемого рандома")
+        for entry in documents:
+            expect("vital_seed" in entry, "у документа нет сида для Current*")
+            document_data = entry.get("data", {})
+            for key in (
+                "CurrentPuls", "CurrentSistolicAD", "CurrentDiastolicAD",
+                "CurrentBreathRate", "CurrentSaturation", "CurrentTermometria",
+            ):
+                expect(key in document_data, f"{key} не передан клиентом")
+        return f"состояние: {condition}, дневников: {len(diary_documents)}"
     return "отдельные документы"
 
 
@@ -383,6 +444,7 @@ def run():
     run_check("dates: дата обхода при отказе", check_round_examination_dates, report)
     run_check("отказ: поля обхода", check_refusal_fields, report)
     run_check("diaries: динамика состояния", check_condition_dynamics, report)
+    run_check("documents: порядок рендера", check_document_contract, report)
 
     for case in test_data.CASES:
         data = TrackedDict(test_data.make_case(case))

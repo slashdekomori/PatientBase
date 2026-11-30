@@ -49,7 +49,7 @@ def parse_operation_duration(
         data[f"OperationDuration{index}"] = str(hours) + "час(а) " + str(minutes)
 
 
-def ParseOperationProtocol(data, index):
+def ParseOperationProtocol(data, index, template=None):
     if common.is_operation_exist(data, index):
         operation_begin_with_time = common.parse_operation_begin_date(data, index)
         operation_date_without_time = operation_begin_with_time.date()
@@ -66,6 +66,8 @@ def ParseOperationProtocol(data, index):
             data, index, operation_begin_with_time, operation_end_with_time
         )
         common.parse_current_naznacheniya(data, operation_begin_with_time)
+        if template is not None:
+            return template
         return (
             DocxTemplate(Constants.PATH_TO_OPERATION_TEMPLATE)
             if index == ""

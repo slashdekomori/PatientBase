@@ -12,7 +12,9 @@ $python = Join-Path $PSScriptRoot '.venv-win\Scripts\python.exe'
 
 & $python -m pip install --upgrade pip
 & $python -m pip install -r requirements.txt nuitka zstandard
-& $python -m nuitka --onefile --standalone --remove-output DocParser.py
+# В неинтерактивном запуске Nuitka иначе отказывается скачать свой gcc,
+# поэтому разрешаем загрузку явно.
+& $python -m nuitka --onefile --standalone --remove-output --assume-yes-for-downloads DocParser.py
 
 $built = Join-Path $PSScriptRoot 'DocParser.exe'
 $target = Join-Path $PSScriptRoot '..\client\DocParser.exe'

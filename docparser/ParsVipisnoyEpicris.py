@@ -107,7 +107,7 @@ def parse_otkaz(data):
         data["Otkaz"] = "не нуждается"
 
 
-def ParseVipisnoyEpicris(data):
+def ParseVipisnoyEpicris(data, template=None):
     outcome_date = common.parse_outcome_date(data).date() + timedelta(days=1)
     parse_gender(data)
     parse_treatment_duration(data)
@@ -120,4 +120,5 @@ def ParseVipisnoyEpicris(data):
     parse_otkaz(data)
     parse_all_implants_after_operation(data)
 
-    return DocxTemplate(Constants.PATH_TO_VIPISNOY_EPICRIS)
+    # render_documents() передаёт уже созданный шаблон вместо Constants-пути.
+    return template if template is not None else DocxTemplate(Constants.PATH_TO_VIPISNOY_EPICRIS)

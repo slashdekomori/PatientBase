@@ -6,48 +6,221 @@
 #include <algorithm>
 #include <cctype>
 
+#include <QDateTime>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QSet>
 #include <QString>
+#include <QStringList>
+
+namespace {
+
+// Добавляем готовый JSON-объект в Builder. Node копируем, потому что Builder
+// забирает значение по семантике перемещения.
+void AddDictToBuilder(JSON::Builder& builder, const JSON::Dict& dict)
+{
+    for (const auto& [key, value] : dict) {
+        JSON::Node copy = value;
+        builder.Key(std::string(key)).Value(std::move(copy));
+    }
+}
+
+std::string ValueFromData(const JSONPrinter::widgets_data& data,
+                          const std::string& key)
+{
+    const auto it = data.find(key);
+    return it == data.end() ? std::string{} : it->second;
+}
+
+// Не-дневниковые документы тоже используют Current* в шаблонах. Сид выводится
+// из случая, вида документа и базовых показателей: это воспроизводимо и не
+// требует отдельного in-memory кэша на каждый протокол/эпикриз.
+int StableSeed(int case_id,
+               const std::string& kind,
+               int document_index,
+               const JSONPrinter::widgets_data& data)
+{
+    QString signature = QString::fromStdString(kind);
+    signature += QStringLiteral("|");
+    signature += QString::number(document_index);
+    for (const char* key : {"Puls", "SistolicAD", "DiastolicAD", "BreathRate",
+                            "Saturation", "Termometria"}) {
+        signature += QStringLiteral("|");
+        signature += QString::fromStdString(ValueFromData(data, key));
+    }
+    const uint seed = case_id > 0 ? static_cast<uint>(case_id) : 0u;
+    return static_cast<int>(qHash(signature, seed) & 0x7fffffffu);
+}
+
+bool BoolFromBase(const JSON::Dict& base_data, const std::string& key)
+{
+    const auto it = base_data.find(key);
+    return it != base_data.end() && it->second.IsBool() && it->second.AsBool();
+}
+
+QDateTime ParseDateTime(const std::string& value)
+{
+    const QString text = QString::fromStdString(value).trimmed();
+    if (text.isEmpty()) {
+        return {};
+    }
+    QDateTime date_time = QDateTime::fromString(text, QStringLiteral("dd.MM.yyyy hh:mm"));
+    if (date_time.isValid()) {
+        return date_time;
+    }
+    const QDate date = QDate::fromString(text, QStringLiteral("dd.MM.yyyy"));
+    return date.isValid() ? QDateTime(date, QTime(0, 0)) : QDateTime{};
+}
+
+QDateTime RoundMinutesToTen(const QDateTime& value)
+{
+    const int minute = value.time().minute();
+    QDateTime result = value;
+    result.setTime(QTime(value.time().hour(), (minute / 10) * 10, 0));
+    if (minute % 10 >= 5) {
+        result = result.addSecs(10 * 60);
+    }
+    return result;
+}
+
+QDateTime ComputeRoundExaminationDate(const QDateTime& income_date,
+                                      const QDateTime& outcome_date,
+                                      bool refusal,
+                                      const QDateTime& first_examination)
+{
+    const int days = income_date.date().daysTo(outcome_date.date());
+    QDateTime result;
+
+    if (refusal && days == 0) {
+        if (outcome_date <= first_examination) {
+            result = outcome_date;
+        } else {
+            result = RoundMinutesToTen(
+                first_examination.addMSecs(first_examination.msecsTo(outcome_date) / 2));
+            if (result <= first_examination) {
+                result = first_examination.addSecs(60);
+            }
+            if (result >= outcome_date) {
+                result = outcome_date.addSecs(-60);
+            }
+        }
+    } else if (refusal && days == 1) {
+        result = income_date.addDays(1);
+        result.setTime(QTime(8, 30));
+        if (outcome_date < result) {
+            QDateTime lower_bound = income_date.addDays(1);
+            lower_bound.setTime(QTime(0, 0));
+            result = std::max(outcome_date.addSecs(-10 * 60), lower_bound);
+        }
+    } else {
+        QDateTime start_time = income_date;
+        start_time.setTime(QTime(0, 0));
+        QDateTime end_time = income_date;
+        end_time.setTime(QTime(8, 0));
+        result = (start_time <= income_date && income_date <= end_time)
+            ? end_time
+            : end_time.addDays(1);
+        result.setTime(QTime(result.time().hour(), 30));
+    }
+    return result;
+}
+
+struct OperationInfo {
+    QDateTime begin;
+    QDateTime end;
+    bool exist = false;
+};
+
+OperationInfo GetOperation(const JSONPrinter::widgets_data& data, const QString& suffix)
+{
+    OperationInfo result;
+    result.exist = !ValueFromData(data, "OperationName" + suffix.toStdString()).empty()
+        && !ValueFromData(data, "OperationProtocol" + suffix.toStdString()).empty();
+    if (result.exist) {
+        result.begin = ParseDateTime(ValueFromData(data, "OperationBegin" + suffix.toStdString()));
+        result.end = ParseDateTime(ValueFromData(data, "OperationEnd" + suffix.toStdString()));
+    }
+    return result;
+}
+
+// Из кэша берём только случайные/вычисленные поля дневника. Остальной текст
+// каждый раз собирается заново из текущих значений форм.
+void ApplyDiaryOverride(const JSONPrinter::PrintDocument& source,
+                        JSONPrinter::PrintDocument& target)
+{
+    static const char* diary_keys[] = {
+        "CurrentDiaryDate_rus",
+        "IsOperationDate",
+        "CurrentPatientCondition",
+        "CurrentNevrologicStatus",
+        "CurrentMeningialStatus",
+        "CurrentPuls",
+        "CurrentSistolicAD",
+        "CurrentDiastolicAD",
+        "CurrentBreathRate",
+        "CurrentSaturation",
+        "CurrentTermometria",
+    };
+
+    target.diary_date = source.diary_date;
+    target.diary_index = source.diary_index;
+    target.max_diary_index = source.max_diary_index;
+    target.diary_seed = source.diary_seed;
+    target.vital_seed = source.vital_seed;
+    for (const char* key : diary_keys) {
+        const auto it = source.data.find(key);
+        if (it != source.data.end()) {
+            target.data[key] = it->second;
+        }
+    }
+}
+
+} // namespace
 
 JSONPrinter::JSONPrinter(WidgetHandler& widget_handler) : widget_handler_(widget_handler) {
 
 }
 
+void JSONPrinter::SetCaseContext(int case_id)
+{
+    if (current_case_id_ == case_id) {
+        return;
+    }
+    current_case_id_ = case_id;
+    diary_cache_.clear();
+}
+
 void JSONPrinter::MakeJSONFromData(const std::vector<std::string>& doc_to_print) {
+
+    // Сначала собираем все значения форм в общий объект. Он используется и для
+    // старых плоских ключей, и как основа для documents[].
+    JSON::Dict base_data;
+    for (const auto& widget : widget_handler_.GetAllWidgets()) {
+        const std::string key = widget->objectName().toStdString();
+        if (auto lineEdit = qobject_cast<QLineEdit*>(widget)) {
+            base_data[key] = JSON::Node(lineEdit->text().toStdString());
+        } else if (auto textEdit = qobject_cast<QTextEdit*>(widget)) {
+            base_data[key] = JSON::Node(textEdit->toPlainText().toStdString());
+        } else if (auto dateEdit = qobject_cast<QDateEdit*>(widget)) {
+            base_data[key] = JSON::Node(dateEdit->date().toString("dd.MM.yyyy").toStdString());
+        } else if (auto dateTimeEdit = qobject_cast<QDateTimeEdit*>(widget)) {
+            base_data[key] = JSON::Node(dateTimeEdit->dateTime().toString("dd.MM.yyyy hh:mm").toStdString());
+        } else if (auto checkBox = qobject_cast<QCheckBox*>(widget)) {
+            base_data[key] = JSON::Node(checkBox->isChecked());
+        } else if (auto comboBox = qobject_cast<QComboBox*>(widget)) {
+            base_data[key] = JSON::Node(comboBox->currentText().toStdString());
+        }
+    }
+
+    widget_handler_.FillWidgetsMap();
 
     JSON::Builder builder;
     builder.StartDict();
-    for (const auto& widget : widget_handler_.GetAllWidgets()) {
-        builder.Key(widget->objectName().toStdString());
-        if (auto lineEdit = qobject_cast<QLineEdit*>(widget)) {
-            builder.Value(lineEdit->text().toStdString());
-        } else if (auto textEdit = qobject_cast<QTextEdit*>(widget)) {
-            builder.Value(textEdit->toPlainText().toStdString());
-        } else if (auto dateEdit = qobject_cast<QDateEdit*>(widget)) {
-            // builder.Value(dateEdit->date().toString("yyyy-MM-dd").toStdString());
-            builder.Value(dateEdit->date().toString("dd.MM.yyyy").toStdString());
-        } else if (auto dateTimeEdit = qobject_cast<QDateTimeEdit*>(widget)) {
-            // builder.Value(dateTimeEdit->dateTime().toString("yyyy-MM-dd hh:mm").toStdString());
-            builder.Value(dateTimeEdit->dateTime().toString("dd.MM.yyyy hh:mm").toStdString());
-        } else if (auto checkBox = qobject_cast<QCheckBox*>(widget)) {
-            builder.Value(checkBox->isChecked());
-        } else if (auto comboBox = qobject_cast<QComboBox*>(widget)) {
-            builder.Value(comboBox->currentText().toStdString());
-        }
-    }
-    builder.Key("print_settings").StartArray();
-
-    for (const auto& doc_name : doc_to_print) {
-        builder.Value(doc_name);
-    }
-    builder.EndArray();
 
     widgets_data data;
-    widget_handler_.FillWidgetsMap();
-
     ParseAllTreatmentInStacionare(data, builder);
 
     if (std::count(doc_to_print.begin(), doc_to_print.end(), "AppointmentList")) {
@@ -58,11 +231,41 @@ void JSONPrinter::MakeJSONFromData(const std::vector<std::string>& doc_to_print)
         ParseForm045(data);
     }
 
+    const std::vector<PrintDocument> documents = BuildDocuments(data, base_data, doc_to_print);
+
+    // Старый контракт оставляем: текущий DocParser.exe ещё не пересобран.
+    AddDictToBuilder(builder, base_data);
+
+    builder.Key("print_settings").StartArray();
+    for (const auto& doc_name : doc_to_print) {
+        builder.Value(doc_name);
+    }
+    builder.EndArray();
 
     for (auto&& [key, value] : data) {
         std::string key_ = key;
-        builder.Key(std::move(key_)).Value(std::move(value));
+        builder.Key(std::move(key_)).Value(JSON::Node(std::move(value)));
     }
+
+    // Новый контракт: DocParser больше не решает, какие документы печатать.
+    builder.Key("documents").StartArray();
+    for (const PrintDocument& document : documents) {
+        builder.StartDict();
+        builder.Key("kind").Value(JSON::Node(document.kind));
+        builder.Key("template").Value(JSON::Node(document.template_path));
+        builder.Key("vital_seed").Value(JSON::Node(document.vital_seed));
+        builder.Key("data").StartDict();
+        AddDictToBuilder(builder, document.data);
+        builder.EndDict();
+        if (!document.diary_date.empty()) {
+            builder.Key("diary_date").Value(JSON::Node(document.diary_date));
+            builder.Key("diary_index").Value(JSON::Node(document.diary_index));
+            builder.Key("max_diary_index").Value(JSON::Node(document.max_diary_index));
+            builder.Key("diary_seed").Value(JSON::Node(document.diary_seed));
+        }
+        builder.EndDict();
+    }
+    builder.EndArray();
 
     JSON::Document document(std::move(builder.EndDict().Build()));
     std::ofstream out_file ("patient_data.json");
@@ -755,4 +958,327 @@ void JSONPrinter::AddConsultationResultToDate(widgets_data& data,
     } else {
         data[key] = "Консультации от " + consultation_date + ": " + consultation_result;
     }
+}
+
+JSONPrinter::PrintDocument JSONPrinter::MakeDocument(const std::string& kind,
+                                                     const std::string& template_path,
+                                                     const widgets_data& data,
+                                                     const JSON::Dict& base_data,
+                                                     int vital_seed)
+{
+    PrintDocument document;
+    document.kind = kind;
+    document.template_path = template_path;
+    document.vital_seed = vital_seed;
+    document.data = base_data;
+
+    for (const auto& [key, value] : data) {
+        document.data[key] = JSON::Node(value);
+    }
+
+    // Current* генерируется один раз на документ и с фиксированным сидом.
+    // Флаг говорит DocParser не вызывать старую common.parse_random_vital(),
+    // поэтому повторная печать не меняет показатели ни в дневнике, ни в
+    // протоколе/эпикризе.
+    const QHash<QString, QString> vitals =
+        DiariesParser::GenerateCurrentVitals(widget_handler_,
+                                             static_cast<quint32>(vital_seed));
+    for (auto it = vitals.cbegin(); it != vitals.cend(); ++it) {
+        document.data[it.key().toStdString()] = JSON::Node(it.value().toStdString());
+    }
+    document.data["RandomizedInClient"] = JSON::Node(true);
+    document.data["Diaries_every_day"] = JSON::Node(IsNeedToParseDiariesEveryDay());
+    document.data["TreatmentInStacionare"] = JSON::Node(true);
+    return document;
+}
+
+void JSONPrinter::AppendDiaryRange(std::vector<PrintDocument>& documents,
+                                   const QDateTime& begin,
+                                   const QDateTime& end,
+                                   bool every_day,
+                                   int daily_tail,
+                                   bool post_operation,
+                                   const widgets_data& data,
+                                   const JSON::Dict& base_data)
+{
+    QVector<QDate> manipulation_dates;
+    const std::string manipulation_prefix = "ManipulationDate";
+    for (const auto& [key, value] : data) {
+        if (key.compare(0, manipulation_prefix.size(), manipulation_prefix) != 0
+            || key.size() <= manipulation_prefix.size()) {
+            continue;
+        }
+        (void)value;
+        const QDate date = QDate::fromString(
+            QString::fromStdString(key.substr(manipulation_prefix.size())),
+            QStringLiteral("dd.MM.yyyy"));
+        if (date.isValid()) {
+            manipulation_dates.push_back(date);
+        }
+    }
+    std::sort(manipulation_dates.begin(), manipulation_dates.end());
+
+    // Подпись нужна, чтобы кэш не пережил изменение дат или базовых показателей.
+    // Если пользователь правит только тексты форм, сгенерированный рандом
+    // остаётся прежним, а тексты попадают в документ свежими.
+    QStringList signature_parts;
+    signature_parts << begin.toString(Qt::ISODate)
+                    << end.toString(Qt::ISODate)
+                    << QString::number(every_day)
+                    << QString::number(daily_tail)
+                    << QString::number(post_operation);
+    for (const char* key : {"Puls", "SistolicAD", "DiastolicAD", "BreathRate",
+                            "Saturation", "Termometria", "PatientCondition",
+                            "NevrologicStatus", "MeningialStatus",
+                            "OperationBegin", "OperationEnd",
+                            "OperationBegin2", "OperationEnd2"}) {
+        signature_parts << QString::fromStdString(ValueFromData(data, key));
+    }
+    for (const QDate& date : manipulation_dates) {
+        signature_parts << date.toString(QStringLiteral("dd.MM.yyyy"));
+    }
+    const std::string cache_key =
+        QString("%1|%2").arg(current_case_id_).arg(signature_parts.join('|')).toStdString();
+
+    const std::vector<PrintDocument>* cached_source = nullptr;
+    if (current_case_id_ > 0) {
+        const auto cache_it = diary_cache_.find(cache_key);
+        if (cache_it != diary_cache_.end()) {
+            cached_source = &cache_it->second;
+        }
+    }
+
+    std::vector<PrintDocument> generated;
+    if (!cached_source) {
+        DiariesParser parser(widget_handler_);
+        const QVector<Diarie> diaries = parser.ParseDiearies(begin,
+                                                             end,
+                                                             every_day,
+                                                             daily_tail,
+                                                             post_operation,
+                                                             manipulation_dates);
+        const std::string kind = post_operation ? "PostOperationDiary" : "ConservativeDiary";
+        for (const Diarie& diary : diaries) {
+            PrintDocument document = MakeDocument(kind,
+                                                  diary.template_path_.toStdString(),
+                                                  data,
+                                                  base_data,
+                                                  diary.seed_);
+            document.diary_date = diary.date_.date().toString(QStringLiteral("dd.MM.yyyy")).toStdString();
+            document.diary_index = diary.index_;
+            document.max_diary_index = diary.max_index_;
+            document.diary_seed = diary.seed_;
+
+            document.data["CurrentDiaryDate_rus"] =
+                JSON::Node(diary.current_diary_date_rus_.toStdString());
+            document.data["IsOperationDate"] = JSON::Node(diary.is_operation_date_.toStdString());
+            document.data["CurrentPatientCondition"] =
+                JSON::Node(diary.current_patient_condition_.toStdString());
+            document.data["CurrentNevrologicStatus"] =
+                JSON::Node(diary.nevrologic_status_.toStdString());
+            document.data["CurrentMeningialStatus"] =
+                JSON::Node(diary.meningeal_status_.toStdString());
+            document.data["CurrentPuls"] = JSON::Node(std::to_string(diary.current_heart_rate_));
+            document.data["CurrentSistolicAD"] =
+                JSON::Node(std::to_string(diary.current_sistolic_ad_));
+            document.data["CurrentDiastolicAD"] =
+                JSON::Node(std::to_string(diary.current_diastolic_ad_));
+            document.data["CurrentBreathRate"] =
+                JSON::Node(std::to_string(diary.current_breath_rate_));
+            document.data["CurrentSaturation"] =
+                JSON::Node(std::to_string(diary.current_saturation_));
+            document.data["CurrentTermometria"] =
+                JSON::Node(diary.current_temperature_.toStdString());
+
+            generated.push_back(std::move(document));
+        }
+
+        if (current_case_id_ > 0) {
+            diary_cache_[cache_key] = generated;
+            cached_source = &diary_cache_[cache_key];
+        } else {
+            cached_source = &generated;
+        }
+    }
+
+    const std::string kind = post_operation ? "PostOperationDiary" : "ConservativeDiary";
+    for (const PrintDocument& source : *cached_source) {
+        PrintDocument document = MakeDocument(kind,
+                                              source.template_path,
+                                              data,
+                                              base_data,
+                                              source.vital_seed);
+        ApplyDiaryOverride(source, document);
+        documents.push_back(std::move(document));
+    }
+}
+
+void JSONPrinter::AppendAllHistoryDocuments(std::vector<PrintDocument>& documents,
+                                            const widgets_data& data,
+                                            const JSON::Dict& base_data)
+{
+    const bool every_day = IsNeedToParseDiariesEveryDay();
+    const OperationInfo operation1 = GetOperation(data, "");
+    const OperationInfo operation2 = GetOperation(data, "2");
+    const QDateTime income_date = ParseDateTime(ValueFromData(data, "IncomeDate"));
+    const QDateTime outcome_date = ParseDateTime(ValueFromData(data, "OutComeDate"));
+    const QDateTime first_examination = income_date.addSecs(10 * 60);
+    const QDateTime round_examination = ComputeRoundExaminationDate(
+        income_date,
+        outcome_date,
+        BoolFromBase(base_data, "OtkazOtGospitalizacii"),
+        first_examination);
+
+    const auto add_document = [&](const std::string& kind, const std::string& path) {
+        const int document_index = static_cast<int>(documents.size());
+        documents.push_back(MakeDocument(
+            kind,
+            path,
+            data,
+            base_data,
+            StableSeed(current_case_id_, kind, document_index, data)));
+    };
+
+    const std::string first_path = "шаблоны_основных_документов/ПервичныйОсмотр.docx";
+    const std::string round_path = "шаблоны_основных_документов/ОбходЗаведующего.docx";
+    const std::string operation1_path = "шаблоны_основных_документов/Операция.docx";
+    const std::string operation2_path = "шаблоны_основных_документов/Операция2.docx";
+    const std::string epicrisis_path = "шаблоны_основных_документов/ВыписнойЭпикриз.docx";
+
+    add_document("FirstExamination", first_path);
+
+    if (operation1.exist && operation1.begin < round_examination) {
+        add_document("Operation1", operation1_path);
+        AppendDiaryRange(documents,
+                         operation1.end,
+                         operation1.end,
+                         every_day,
+                         4,
+                         true,
+                         data,
+                         base_data);
+        add_document("RoundExamination", round_path);
+        if (operation2.exist) {
+            AppendDiaryRange(documents,
+                             round_examination.addDays(1),
+                             operation2.begin,
+                             every_day,
+                             2,
+                             false,
+                             data,
+                             base_data);
+            add_document("Operation2", operation2_path);
+            AppendDiaryRange(documents,
+                             operation2.end,
+                             outcome_date,
+                             every_day,
+                             4,
+                             true,
+                             data,
+                             base_data);
+        } else {
+            AppendDiaryRange(documents,
+                             round_examination.addDays(1),
+                             outcome_date,
+                             every_day,
+                             4,
+                             true,
+                             data,
+                             base_data);
+        }
+    } else if (operation1.exist) {
+        add_document("RoundExamination", round_path);
+        AppendDiaryRange(documents,
+                         round_examination.addDays(1),
+                         operation1.begin,
+                         every_day,
+                         2,
+                         false,
+                         data,
+                         base_data);
+        add_document("Operation1", operation1_path);
+        if (operation2.exist) {
+            AppendDiaryRange(documents,
+                             operation1.end,
+                             operation2.begin,
+                             every_day,
+                             4,
+                             true,
+                             data,
+                             base_data);
+            add_document("Operation2", operation2_path);
+            AppendDiaryRange(documents,
+                             operation2.end,
+                             outcome_date,
+                             every_day,
+                             4,
+                             true,
+                             data,
+                             base_data);
+        } else {
+            AppendDiaryRange(documents,
+                             operation1.end,
+                             outcome_date,
+                             every_day,
+                             4,
+                             true,
+                             data,
+                             base_data);
+        }
+    } else {
+        add_document("RoundExamination", round_path);
+        AppendDiaryRange(documents,
+                         round_examination.addDays(1),
+                         outcome_date,
+                         every_day,
+                         2,
+                         false,
+                         data,
+                         base_data);
+    }
+
+    add_document("Epicrisis", epicrisis_path);
+}
+
+std::vector<JSONPrinter::PrintDocument> JSONPrinter::BuildDocuments(
+    const widgets_data& data,
+    const JSON::Dict& base_data,
+    const std::vector<std::string>& doc_to_print)
+{
+    std::vector<PrintDocument> documents;
+    if (!doc_to_print.empty() && doc_to_print.front() == "ALL_HYSTORY") {
+        AppendAllHistoryDocuments(documents, data, base_data);
+        return documents;
+    }
+
+    for (const std::string& doc_name : doc_to_print) {
+        std::string path;
+        if (doc_name == "FirstExamination") {
+            path = "шаблоны_основных_документов/ПервичныйОсмотр.docx";
+        } else if (doc_name == "RoundExamination") {
+            path = "шаблоны_основных_документов/ОбходЗаведующего.docx";
+        } else if (doc_name == "Operation1") {
+            path = "шаблоны_основных_документов/Операция.docx";
+        } else if (doc_name == "Operation2") {
+            path = "шаблоны_основных_документов/Операция2.docx";
+        } else if (doc_name == "Epicrisis") {
+            path = "шаблоны_основных_документов/ВыписнойЭпикриз.docx";
+        } else if (doc_name == "AppointmentList") {
+            path = "шаблоны_основных_документов/ЛистНазначений.docx";
+        } else if (doc_name == "Form045") {
+            path = QString::fromStdString(ValueFromData(data, "AIGHumanOrAnimal")) == "человеческий"
+                ? "шаблоны_основных_документов/Форма_045_АИГ_Человеческий.docx"
+                : "шаблоны_основных_документов/Форма_045_АИГ_Лошадиный.docx";
+        } else {
+            continue;
+        }
+        const int document_index = static_cast<int>(documents.size());
+        documents.push_back(MakeDocument(
+            doc_name,
+            path,
+            data,
+            base_data,
+            StableSeed(current_case_id_, doc_name, document_index, data)));
+    }
+    return documents;
 }

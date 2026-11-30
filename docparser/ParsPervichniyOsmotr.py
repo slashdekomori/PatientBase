@@ -5,9 +5,14 @@ import datetime
 import Constants
 
 
-def ParsePervichniyOsmotr(data):
-    ShablonPervichnogoOsmotra = DocxTemplate(
-        Constants.PATH_TO_PERVICHNIY_OSMOTR_TEMPLATE
+def ParsePervichniyOsmotr(data, template=None):
+    # render_documents() передаёт уже созданный шаблон, чтобы вставки
+    # манипуляций попали в итоговый DOCX. Старый вызов без аргумента
+    # сохраняет работу legacy-конвейера.
+    ShablonPervichnogoOsmotra = (
+        template
+        if template is not None
+        else DocxTemplate(Constants.PATH_TO_PERVICHNIY_OSMOTR_TEMPLATE)
     )
 
     common.parse_random_vital(data)

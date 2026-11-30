@@ -491,6 +491,11 @@ def parse_current_naznacheniya(data, date):
 
 
 def parse_random_vital(data):
+    # Новый контракт: клиент уже сгенерировал Current* один раз на документ.
+    # Старый путь без documents[] оставляет прежнее поведение.
+    if data.get("RandomizedInClient"):
+        return
+
     ranges = {
         "Puls": 4,
         "SistolicAD": 3,

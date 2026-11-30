@@ -191,6 +191,9 @@ void PrintWindow::LaunchDocParser() {
 void PrintWindow::SetCaseContext(int case_id)
 {
     current_case_id_ = case_id;
+    // Кэш сгенерированных дневников привязан к случаю: новый случай должен
+    // начинаться с нового раунда Current*, но не перерандомливать старый.
+    json_printer_.SetCaseContext(case_id);
     skip_close_save_prompt_ = false;
     SetSaveButtonVisible(false);
 }

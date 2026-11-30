@@ -3,13 +3,42 @@
 
 #include "json_builder.h"
 #include <Common/common.h>
+#include <Common/diariesparser.h>
 // #include "json_builder.h"
+
+#include <unordered_map>
 
 class JSONPrinter
 {
-    using widgets_data = std::unordered_map<std::string, std::string>;
 public:
+    // Свободные хелперы в json_printer.cpp работают с тем же типом.
+    using widgets_data = std::unordered_map<std::string, std::string>;
+
+    // Описание одного документа для нового контракта documents[].
+    // data уже содержит все поля шаблона; DocParser только рендерит документ.
+    struct PrintDocument {
+        std::string kind;
+        std::string template_path;
+        JSON::Dict data;
+
+        // Только для дневников: нужно существующим парсерам DocParser,
+        // пока текстовые поля дневника ещё не перенесены полностью.
+        std::string diary_date;
+        int diary_index = -1;
+        int max_diary_index = 0;
+        // Сид для случайных текстовых полей, которые пока считает DocParser.
+        int diary_seed = 0;
+        // Сид генерации Current* для этого документа. Один сид на документ
+        // исключает перерандомление при повторной печати.
+        int vital_seed = 0;
+    };
+
     explicit JSONPrinter(WidgetHandler& widget_handler);
+
+    // Случай меняется в окне поиска. При смене case_id кэш дневников
+    // сбрасывается, чтобы не перенести рандом из другой истории.
+    void SetCaseContext(int case_id);
+
     void MakeJSONFromData(const std::vector<std::string> &doc_to_print);
 
 private:
@@ -59,7 +88,35 @@ private:
 
     double GetAigDosage();
 
+    // Новый контракт печати. Старые плоские ключи продолжаем писать для
+    // ещё не пересобранного DocParser.exe, а documents[] читает новая версия.
+    std::vector<PrintDocument> BuildDocuments(const widgets_data& data,
+                                              const JSON::Dict& base_data,
+                                              const std::vector<std::string>& doc_to_print);
+    void AppendAllHistoryDocuments(std::vector<PrintDocument>& documents,
+                                   const widgets_data& data,
+                                   const JSON::Dict& base_data);
+    void AppendDiaryRange(std::vector<PrintDocument>& documents,
+                          const QDateTime& begin,
+                          const QDateTime& end,
+                          bool every_day,
+                          int daily_tail,
+                          bool post_operation,
+                          const widgets_data& data,
+                          const JSON::Dict& base_data);
+    PrintDocument MakeDocument(const std::string& kind,
+                               const std::string& template_path,
+                               const widgets_data& data,
+                               const JSON::Dict& base_data,
+                               int vital_seed);
+
     WidgetHandler& widget_handler_;
+
+    // Пока нет таблицы case_diaries, сгенерированные дневники живут только в
+    // памяти. Ключ включает case_id и подпись дат/показателей: если пользователь
+    // изменил даты или базовые показатели, дневники пересобираются.
+    int current_case_id_ = -1;
+    std::unordered_map<std::string, std::vector<PrintDocument>> diary_cache_;
 
 };
 
