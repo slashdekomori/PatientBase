@@ -3,8 +3,11 @@
 
 #include <QDialog>
 #include <QHash>
+#include <QPoint>
+#include <QRect>
 #include <QSqlQueryModel>
 #include <QSqlTableModel>
+#include <QTimer>
 #include <QVariantList>
 
 #include "SQLTable/sqltable.h"
@@ -64,14 +67,24 @@ private:
     // Общий фильтр: текстовый поиск И выбранный врач, значения — через bindValue.
     SearchFilter BuildFilter() const;
     void SelectWithLimit(const SearchFilter& filter);
+    // Подсказка загружается отдельным узким запросом и кэшируется по id.
+    QString LoadTooltip(int case_id);
+    void ShowPendingTooltip();
+    void ClearTooltipCache();
 
     SQLTable& sql_table_;
     const MKBMap& mkb_map_;
     CaseDocumentRepository* documents_ = nullptr;
     // QSqlTableModel* model_;
     QSqlQueryModel* model_;
-    QHash<QString, int> column_indexes_;
     QLabel* found_label_ = nullptr;
+
+    // Ленивая подсказка: задержка, позиция и кэш готовых текстов по id случая.
+    QTimer* tooltip_timer_ = nullptr;
+    QPoint tooltip_pos_;
+    QRect tooltip_rect_;
+    int pending_case_id_ = -1;
+    QHash<qlonglong, QString> tooltip_cache_;
 };
 
 #endif // SEARCHWINDOW_H
