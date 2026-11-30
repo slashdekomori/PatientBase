@@ -123,6 +123,14 @@ DataBase::DataBase(QWidget *parent)
     dop_analises_window.SetVariantItems(observation_items);
     // если вносились изменения в графические интерфейс - получаем все значения полей и их тип для формирования таблицы
     // widget_handler_.Foo();
+
+    // Заполнение комбобоксов значениями настроек меняет currentIndex — это ещё
+    // не правка пользователя. Сбрасываем флаг и отменяем автосохранение, чтобы
+    // при первом запуске не предлагалось сохранить пустой случай.
+    is_changed_from_last_print = false;
+    if (autosave_timer_) {
+        autosave_timer_->stop();
+    }
 }
 
 
@@ -133,7 +141,10 @@ void DataBase::closeEvent(QCloseEvent *event){
     if (autosave_timer_) {
         autosave_timer_->stop();
     }
-    if(!is_saved) {
+    // Спрашиваем только когда данные действительно менялись. Один флаг
+    // is_saved не подходит: он false и при первом запуске, и после открытия
+    // случая без правок.
+    if (is_changed_from_last_print) {
         QMessageBox::StandardButton reply;
         reply = QMessageBox::question(this, "Внимание", "Вы не сохранили случай, сохранить перед завершение программы?",
                                       QMessageBox::Yes | QMessageBox::No);
