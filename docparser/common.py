@@ -563,6 +563,12 @@ def parse_date_of_first_examination(data):
             income_date + timedelta(minutes=10)
         ).strftime("%d.%m.%Y %H:%M")
         data["DateOfFirstExamination"] = income_date + timedelta(minutes=10)
+    elif isinstance(data.get("DateOfFirstExamination"), str):
+        # *_rus может прийти из верхнего case, а исходное поле остаться строкой
+        # после merge documents[]. Нормализуем, чтобы .date()/.strftime() не падали.
+        data["DateOfFirstExamination"] = str_to_date_time(
+            data["DateOfFirstExamination"]
+        )
     return data["DateOfFirstExamination"]
 
 
@@ -629,47 +635,51 @@ def parse_date_of_obhod_szaveduyusim_examination(data):
 
 def parse_preoperation_epicris_date(data, index):
     if is_operation_exist(data, index):
-        if f"PreOperationEpicrisDate{index}_rus" not in data:
+        key = f"PreOperationEpicrisDate{index}"
+        rus_key = f"{key}_rus"
+        if rus_key not in data:
             preoperation_epicris_date = str_to_date_time(
                 data.get(f"OperationBegin{index}")
             )
             preoperation_epicris_date -= timedelta(minutes=15)
-            data[f"PreOperationEpicrisDate{index}_rus"] = (
-                preoperation_epicris_date.strftime("%d.%m.%Y %H:%M")
-            )
-            data[f"PreOperationEpicrisDate{index}"] = preoperation_epicris_date
-        else:
-            return data[f"PreOperationEpicrisDate{index}"]
+            data[rus_key] = preoperation_epicris_date.strftime("%d.%m.%Y %H:%M")
+            data[key] = preoperation_epicris_date
+        elif isinstance(data.get(key), str):
+            # После merge documents[] *_rus может быть сверху, а исходное поле - строкой.
+            data[key] = str_to_date_time(data[key])
+        return data.get(key)
     else:
         return None
 
 
 def parse_operation_begin_date(data, index):
     if is_operation_exist(data, index):
-        if f"OperationBegin{index}_rus" not in data:
-            data[f"OperationBegin{index}_rus"] = str_to_date_time(
-                data[f"OperationBegin{index}"]
-            ).strftime("%d.%m.%Y %H:%M")
-            data[f"OperationBegin{index}"] = str_to_date_time(
-                data[f"OperationBegin{index}"]
-            )
-        else:
-            return data[f"OperationBegin{index}"]
+        key = f"OperationBegin{index}"
+        rus_key = f"{key}_rus"
+        if rus_key not in data:
+            value = str_to_date_time(data[key])
+            data[rus_key] = value.strftime("%d.%m.%Y %H:%M")
+            data[key] = value
+        elif isinstance(data.get(key), str):
+            # *_rus сверху + строка в документе = рассинхрон после merge.
+            data[key] = str_to_date_time(data[key])
+        return data.get(key)
     else:
         return None
 
 
 def parse_operation_end_date(data, index):
     if is_operation_exist(data, index):
-        if f"OperationEnd{index}_rus" not in data:
-            data[f"OperationEnd{index}_rus"] = str_to_date_time(
-                data[f"OperationEnd{index}"]
-            ).strftime("%d.%m.%Y %H:%M")
-            data[f"OperationEnd{index}"] = str_to_date_time(
-                data[f"OperationEnd{index}"]
-            )
-        else:
-            return data[f"OperationEnd{index}"]
+        key = f"OperationEnd{index}"
+        rus_key = f"{key}_rus"
+        if rus_key not in data:
+            value = str_to_date_time(data[key])
+            data[rus_key] = value.strftime("%d.%m.%Y %H:%M")
+            data[key] = value
+        elif isinstance(data.get(key), str):
+            # *_rus сверху + строка в документе = рассинхрон после merge.
+            data[key] = str_to_date_time(data[key])
+        return data.get(key)
     else:
         return None
 
@@ -686,6 +696,12 @@ def parse_income_date(data):
         income_date = str_to_date_time(data["IncomeDate"])
         data["IncomeDate_rus"] = income_date.strftime("%d.%m.%Y %H:%M")
         data["IncomeDate"] = income_date
+        return data["IncomeDate"]
+    if isinstance(data.get("IncomeDate"), str):
+        # Рассинхрон после merge documents[]: *_rus скопирован сверху, исходное поле строкой.
+        income_date = str_to_date_time(data["IncomeDate"])
+        data["IncomeDate"] = income_date
+        return income_date
     return data["IncomeDate"]
 
 
@@ -694,6 +710,11 @@ def parse_outcome_date(data):
         outcome_date = str_to_date_time(data["OutComeDate"])
         data["OutComeDate_rus"] = outcome_date.strftime("%d.%m.%Y %H:%M")
         data["OutComeDate"] = outcome_date
+        return data["OutComeDate"]
+    if isinstance(data.get("OutComeDate"), str):
+        outcome_date = str_to_date_time(data["OutComeDate"])
+        data["OutComeDate"] = outcome_date
+        return outcome_date
     return data["OutComeDate"]
 
 

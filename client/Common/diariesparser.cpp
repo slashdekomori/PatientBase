@@ -116,7 +116,8 @@ QVector<QDate> DiariesParser::BuildDiaryDates(const QDate& begin,
                                               const QDate& end,
                                               bool every_day,
                                               int daily_tail,
-                                              const QVector<QDate>& manipulation_dates) const
+                                              const QVector<QDate>& manipulation_dates,
+                                              const QVector<QDate>& etap_epicrisis_dates) const
 {
     QSet<QDate> diary_dates;
     if (!begin.isValid() || !end.isValid() || begin > end) {
@@ -136,6 +137,15 @@ QVector<QDate> DiariesParser::BuildDiaryDates(const QDate& begin,
     for (const QDate& manipulation_date : manipulation_dates) {
         if (manipulation_date >= begin && manipulation_date <= end) {
             diary_dates.insert(manipulation_date);
+        }
+    }
+
+    // Этапный эпикриз обязан иметь дневник в запланированный день. Если обычный
+    // шаг расписания его пропустил, добавляем дополнительный дневник, чтобы
+    // эпикриз не терялся и не зависел от случайного попадания в сетку.
+    for (const QDate& etap_date : etap_epicrisis_dates) {
+        if (etap_date >= begin && etap_date <= end) {
+            diary_dates.insert(etap_date);
         }
     }
 
@@ -238,7 +248,7 @@ QVector<Diarie> DiariesParser::ParseDiearies()
     widget_handler_.FillWidgetsMap();
     const QDateTime income_date = ParseDateTime(WidgetValue(widget_handler_, "IncomeDate"));
     const QDateTime outcome_date = ParseDateTime(WidgetValue(widget_handler_, "OutComeDate"));
-    return ParseDiearies(income_date, outcome_date, true, 2, false, {});
+    return ParseDiearies(income_date, outcome_date, true, 2, false, {}, {});
 }
 
 QVector<Diarie> DiariesParser::ParseDiearies(const QDateTime& begin,
@@ -246,12 +256,15 @@ QVector<Diarie> DiariesParser::ParseDiearies(const QDateTime& begin,
                                              bool every_day,
                                              int daily_tail,
                                              bool post_operation,
-                                             const QVector<QDate>& manipulation_dates)
+                                             const QVector<QDate>& manipulation_dates,
+                                             const QVector<QDate>& etap_epicrisis_dates)
 {
     widget_handler_.FillWidgetsMap();
 
     const QVector<QDate> diary_dates =
-        BuildDiaryDates(begin.date(), end.date(), every_day, daily_tail, manipulation_dates);
+        BuildDiaryDates(begin.date(), end.date(), every_day, daily_tail,
+                        manipulation_dates, etap_epicrisis_dates);
+    const QSet<QDate> etap_dates(etap_epicrisis_dates.cbegin(), etap_epicrisis_dates.cend());
     if (diary_dates.isEmpty()) {
         return {};
     }
@@ -293,6 +306,7 @@ QVector<Diarie> DiariesParser::ParseDiearies(const QDateTime& begin,
         diary.template_path_ = post_operation
             ? QString::fromUtf8("шаблоны_основных_документов/шаблоны_дневников/Послеоперационный.docx")
             : QString::fromUtf8("шаблоны_основных_документов/шаблоны_дневников/Консервативно.docx");
+        diary.has_etap_epicrisis_ = etap_dates.contains(diary_date);
         diary.patient_condition_ = patient_condition;
         diary.current_patient_condition_ =
             BuildCurrentPatientCondition(patient_condition, index, max_index);

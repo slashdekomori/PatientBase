@@ -74,6 +74,8 @@ def _build_diary_dates(data, date_begin, date_end, daily_tail):
 
 
 def parse_etap_epicrisis(data, current_diary_date):
+    # Этапный эпикриз формируется на дату этапа: операции, выполненные позже
+    # этой даты, не должны попадать в текст (исправление старого бага).
     etap_epicrisis = []
     current_diary_date_without_time = current_diary_date.date()
 
@@ -89,14 +91,22 @@ def parse_etap_epicrisis(data, current_diary_date):
         etap_epicrisis.append(
             f"Были выполнены следующие манипуляции:\n{data['AllManipulationsToCurrentDay']}"
         )
-    if common.is_operation_exist(data, ""):
+
+    operations = []
+    for index in ("", 2):
+        if not common.is_operation_exist(data, index):
+            continue
+        op_begin = common.parse_operation_begin_date(data, index)
+        if op_begin is None or op_begin.date() > current_diary_date_without_time:
+            continue
+        op_name = data.get(f"OperationName{index}", "")
+        op_begin_rus = data.get(f"OperationBegin{index}_rus", "")
+        operations.append(f"{op_name} от {op_begin_rus}")
+
+    if operations:
         etap_epicrisis.append(
-            f"Оперативные вмешательства:\n{data['OperationName']} от {data['OperationBegin_rus']}"
+            "Оперативные вмешательства:\n" + "\n".join(operations)
         )
-        if common.is_operation_exist(data, 2):
-            etap_epicrisis.append(
-                f"{data['OperationName2']} от {data['OperationBegin2_rus']}"
-            )
 
     all_consultations_to_current_date = common.parse_all_consultations_to_current_day(
         data, current_diary_date_without_time
@@ -111,7 +121,7 @@ def parse_etap_epicrisis(data, current_diary_date):
 
     data["EtapEpicrisis"] = "\nЭтапный эпикриз:\n"
     data["EtapEpicrisisText"] = (
-        f"Пациент находится на стационарном лечение в отделении {data['DepartmentName']} с {data['IncomeDate_rus']}.\n"
+        f"Пациент находится на стационарном лечение в отделении {data.get('DepartmentName', '')} с {data.get('IncomeDate_rus', '')}.\n"
         + ".\n".join(etap_epicrisis)
     )
 
@@ -183,7 +193,11 @@ def parse_current_jalobi_for_conservative_diary(data, index, max_diary_index):
         data["CurrentJalobi"] = "не предъявляет"
         return
 
-    stages = [jalobi, "жалобы сохраняются, в меньшей степени", "не предъявляет"]
+    # Динамика жалоб сохраняется по ходу госпитализации. "не предъявляет"
+    # выставляется глобально в DocParser.render_documents() только для последнего
+    # дневника перед выписным эпикризом, чтобы не ставить его в конце каждого
+    # промежуточного диапазона.
+    stages = [jalobi, "жалобы сохраняются, в меньшей степени"]
     if max_diary_index > 0:
         stage = min(
             len(stages) - 1,
@@ -196,10 +210,12 @@ def parse_current_jalobi_for_conservative_diary(data, index, max_diary_index):
 
 
 def parse_current_jalobi_for_postoperative_diaries(data, index, max_diary_index):
+    # Динамика послеоперационных жалоб сохраняется по ходу госпитализации.
+    # "не предъявляет" выставляется глобально в DocParser.render_documents()
+    # только для последнего дневника перед выписным эпикризом.
     stages = [
         "на умеренную боль в области оперативного вмешательства",
         "на незначительную боль в области оперативного вмешательства",
-        "не предъявляет",
     ]
     if max_diary_index > 0:
         stage = min(
@@ -724,7 +740,20 @@ def common_functions_for_parsing_diaries(
     if_round_parse_obhod_for_diary(data, current_diaty_date, index)
 
 
+def _coerce_diary_index(value, default=0):
+    # В документах из C++ поля должны быть int, но защищаемся от None/пустых
+    # значений, чтобы парсинг не падал на арифметике индексов.
+    try:
+        if value is None or value == "":
+            return default
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def parse_conservative_diary(data, current_diaty_date, index, max_diary_index):
+    index = _coerce_diary_index(index)
+    max_diary_index = _coerce_diary_index(max_diary_index)
     common_functions_for_parsing_diaries(
         data, index, current_diaty_date, max_diary_index
     )
@@ -734,6 +763,8 @@ def parse_conservative_diary(data, current_diaty_date, index, max_diary_index):
 
 
 def parse_postoperation_diary(data, current_diaty_date, index, max_diary_index):
+    index = _coerce_diary_index(index)
+    max_diary_index = _coerce_diary_index(max_diary_index)
     common_functions_for_parsing_diaries(
         data, index, current_diaty_date, max_diary_index
     )

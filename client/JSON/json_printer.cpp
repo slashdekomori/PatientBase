@@ -137,11 +137,17 @@ struct OperationInfo {
 OperationInfo GetOperation(const JSONPrinter::widgets_data& data, const QString& suffix)
 {
     OperationInfo result;
+    // Как и в docparser.is_operation_exist(), операция существует только если
+    // заполнены и название, и протокол. Даты без названия и протокола не должны
+    // включать операцию в историю и ломать интервалы дневников.
     result.exist = !ValueFromData(data, "OperationName" + suffix.toStdString()).empty()
         && !ValueFromData(data, "OperationProtocol" + suffix.toStdString()).empty();
     if (result.exist) {
         result.begin = ParseDateTime(ValueFromData(data, "OperationBegin" + suffix.toStdString()));
         result.end = ParseDateTime(ValueFromData(data, "OperationEnd" + suffix.toStdString()));
+        if (!result.begin.isValid() || !result.end.isValid() || result.end < result.begin) {
+            result.exist = false;
+        }
     }
     return result;
 }
@@ -170,6 +176,8 @@ void ApplyDiaryOverride(const JSONPrinter::PrintDocument& source,
     target.max_diary_index = source.max_diary_index;
     target.diary_seed = source.diary_seed;
     target.vital_seed = source.vital_seed;
+    target.pagination_group = source.pagination_group;
+    target.has_etap_epicrisis = source.has_etap_epicrisis;
     for (const char* key : diary_keys) {
         const auto it = source.data.find(key);
         if (it != source.data.end()) {
@@ -221,6 +229,16 @@ void JSONPrinter::MakeJSONFromData(const std::vector<std::string>& doc_to_print)
     builder.StartDict();
 
     widgets_data data;
+    // Планировщик ALL_HYSTORY читает даты, операции и названия из data.
+    // Раньше туда попадали только вычисленные поля лечения, поэтому
+    // IncomeDate/OutComeDate/OperationName* отсутствовали и дневники не
+    // создавались. Подмешиваем сырые значения виджетов; вычисленные поля
+    // ниже переопределят их при необходимости.
+    for (const auto& [key, node] : base_data) {
+        if (node.IsString()) {
+            data[key] = node.AsString();
+        }
+    }
     ParseAllTreatmentInStacionare(data, builder);
 
     if (std::count(doc_to_print.begin(), doc_to_print.end(), "AppointmentList")) {
@@ -262,6 +280,10 @@ void JSONPrinter::MakeJSONFromData(const std::vector<std::string>& doc_to_print)
             builder.Key("diary_index").Value(JSON::Node(document.diary_index));
             builder.Key("max_diary_index").Value(JSON::Node(document.max_diary_index));
             builder.Key("diary_seed").Value(JSON::Node(document.diary_seed));
+            builder.Key("has_etap_epicrisis").Value(JSON::Node(document.has_etap_epicrisis));
+        }
+        if (!document.pagination_group.empty()) {
+            builder.Key("pagination_group").Value(JSON::Node(document.pagination_group));
         }
         builder.EndDict();
     }
@@ -1001,11 +1023,22 @@ void JSONPrinter::AppendDiaryRange(std::vector<PrintDocument>& documents,
                                    const widgets_data& data,
                                    const JSON::Dict& base_data)
 {
+    // Некорректный интервал (например, вторая операция раньше первой) не должен
+    // приводить к пустому или вывернутому списку дневников.
+    if (!begin.isValid() || !end.isValid() || begin > end) {
+        return;
+    }
+
     QVector<QDate> manipulation_dates;
     const std::string manipulation_prefix = "ManipulationDate";
     for (const auto& [key, value] : data) {
         if (key.compare(0, manipulation_prefix.size(), manipulation_prefix) != 0
             || key.size() <= manipulation_prefix.size()) {
+            continue;
+        }
+        // Игнорируем indexed-ключи вроде ManipulationDate1: это сырые поля
+        // форм, а не сгенерированные даты ManipulationDateДД.ММ.ГГГГ.
+        if (key.substr(manipulation_prefix.size()).find('.') == std::string::npos) {
             continue;
         }
         (void)value;
@@ -1017,6 +1050,20 @@ void JSONPrinter::AppendDiaryRange(std::vector<PrintDocument>& documents,
         }
     }
     std::sort(manipulation_dates.begin(), manipulation_dates.end());
+
+    // Этапный эпикриз считается от даты поступления: первый на 10-й день
+    // (IncomeDate + 9 дней), дальше каждые 10 дней. Эти даты обязаны иметь
+    // дневник, даже если обычная сетка дневников их пропускает.
+    QVector<QDate> etap_epicrisis_dates;
+    const QDate income_date = ParseDateTime(ValueFromData(data, "IncomeDate")).date();
+    const QDate outcome_date = ParseDateTime(ValueFromData(data, "OutComeDate")).date();
+    if (income_date.isValid() && outcome_date.isValid()) {
+        for (QDate etap = income_date.addDays(9); etap.isValid() && etap <= outcome_date; etap = etap.addDays(10)) {
+            if (etap >= begin.date() && etap <= end.date()) {
+                etap_epicrisis_dates.push_back(etap);
+            }
+        }
+    }
 
     // Подпись нужна, чтобы кэш не пережил изменение дат или базовых показателей.
     // Если пользователь правит только тексты форм, сгенерированный рандом
@@ -1037,6 +1084,9 @@ void JSONPrinter::AppendDiaryRange(std::vector<PrintDocument>& documents,
     for (const QDate& date : manipulation_dates) {
         signature_parts << date.toString(QStringLiteral("dd.MM.yyyy"));
     }
+    for (const QDate& date : etap_epicrisis_dates) {
+        signature_parts << QStringLiteral("etap:") + date.toString(QStringLiteral("dd.MM.yyyy"));
+    }
     const std::string cache_key =
         QString("%1|%2").arg(current_case_id_).arg(signature_parts.join('|')).toStdString();
 
@@ -1056,8 +1106,17 @@ void JSONPrinter::AppendDiaryRange(std::vector<PrintDocument>& documents,
                                                              every_day,
                                                              daily_tail,
                                                              post_operation,
-                                                             manipulation_dates);
+                                                             manipulation_dates,
+                                                             etap_epicrisis_dates);
         const std::string kind = post_operation ? "PostOperationDiary" : "ConservativeDiary";
+        // Одна группа = один диапазон дневников. Так DocParser может вернуть
+        // прежнюю пагинацию «2 дневника на страницу» и не склеивать соседние
+        // диапазоны одного типа в одну ленту.
+        const std::string pagination_group =
+            kind + "|" + begin.toString(Qt::ISODate).toStdString() + "|"
+            + end.toString(Qt::ISODate).toStdString() + "|"
+            + (every_day ? "1" : "0") + "|"
+            + std::to_string(daily_tail);
         for (const Diarie& diary : diaries) {
             PrintDocument document = MakeDocument(kind,
                                                   diary.template_path_.toStdString(),
@@ -1068,6 +1127,8 @@ void JSONPrinter::AppendDiaryRange(std::vector<PrintDocument>& documents,
             document.diary_index = diary.index_;
             document.max_diary_index = diary.max_index_;
             document.diary_seed = diary.seed_;
+            document.pagination_group = pagination_group;
+            document.has_etap_epicrisis = diary.has_etap_epicrisis_;
 
             document.data["CurrentDiaryDate_rus"] =
                 JSON::Node(diary.current_diary_date_rus_.toStdString());
@@ -1118,8 +1179,14 @@ void JSONPrinter::AppendAllHistoryDocuments(std::vector<PrintDocument>& document
                                             const JSON::Dict& base_data)
 {
     const bool every_day = IsNeedToParseDiariesEveryDay();
-    const OperationInfo operation1 = GetOperation(data, "");
-    const OperationInfo operation2 = GetOperation(data, "2");
+    OperationInfo operation1 = GetOperation(data, "");
+    OperationInfo operation2 = GetOperation(data, "2");
+    // Если даты второй операции идут раньше окончания первой, историю нельзя
+    // разложить в хронологическом порядке. В таком случае вторую операцию
+    // не учитываем: без корректных дат она не планируется.
+    if (operation1.exist && operation2.exist && operation2.begin < operation1.end) {
+        operation2.exist = false;
+    }
     const QDateTime income_date = ParseDateTime(ValueFromData(data, "IncomeDate"));
     const QDateTime outcome_date = ParseDateTime(ValueFromData(data, "OutComeDate"));
     const QDateTime first_examination = income_date.addSecs(10 * 60);

@@ -20,6 +20,10 @@ struct Diarie {
     QString template_path_;
     QString current_diary_date_rus_;
     QString is_operation_date_;
+    // Этапный эпикриз привязан к отдельной запланированной дате, а не к
+    // случайному совпадению с обычным расписанием дневников. Если в этот день
+    // обычный дневник не планируется, он всё равно создаётся дополнительно.
+    bool has_etap_epicrisis_ = false;
 
     QString patient_condition_;
     QString current_patient_condition_;
@@ -67,7 +71,8 @@ public:
                                   bool every_day,
                                   int daily_tail,
                                   bool post_operation,
-                                  const QVector<QDate>& manipulation_dates);
+                                  const QVector<QDate>& manipulation_dates,
+                                  const QVector<QDate>& etap_epicrisis_dates = {});
 
     // Готовые Current* показатели для любого документа. Один и тот же сид даёт
     // один и тот же набор значений, чтобы повторная печать не меняла числа.
@@ -80,7 +85,8 @@ private:
                                    const QDate& end,
                                    bool every_day,
                                    int daily_tail,
-                                   const QVector<QDate>& manipulation_dates) const;
+                                   const QVector<QDate>& manipulation_dates,
+                                   const QVector<QDate>& etap_epicrisis_dates) const;
 
     QStringList BuildConditionStages(const QString& patient_condition) const;
     QString BuildCurrentPatientCondition(const QString& patient_condition,

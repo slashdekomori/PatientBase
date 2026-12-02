@@ -390,6 +390,61 @@ def check_document_contract():
     return "documents[] связывается от позднего документа к раннему"
 
 
+def check_document_merge_dates():
+    """Регрессия: *_rus сверху не должны ломать строковые даты в document.data."""
+    base = TrackedDict(test_data.make_case(test_data.CASES[0]))
+    base["print_settings"] = ["ALL_HYSTORY"]
+    base.pop("IncomeDate_rus", None)
+    base.pop("OutComeDate_rus", None)
+    base["documents"] = [
+        {
+            "kind": kind,
+            "template": template,
+            "vital_seed": seed,
+            "data": {
+                "PatientFIO": base["PatientFIO"],
+                "IncomeDate": base["IncomeDate"],
+                "OutComeDate": base["OutComeDate"],
+                "RandomizedInClient": True,
+            },
+        }
+        for kind, template, seed in (
+            ("FirstExamination", "шаблоны_основных_документов/ПервичныйОсмотр.docx", 11),
+            ("RoundExamination", "шаблоны_основных_документов/ОбходЗаведующего.docx", 12),
+            ("Epicrisis", "шаблоны_основных_документов/ВыписнойЭпикриз.docx", 13),
+        )
+    ]
+
+    # Self-test не должен зависеть от Sources_files в рабочем дереве.
+    base["DoctorName"] = "Иванов И.И."
+    base["HeadOfDepartment"] = "Петров П.П."
+    base["DepartmentName"] = "Нейрохирургическое"
+    common.parse_birthday_date(base)
+    common.parse_treatment_in_stacionare(base)
+    common.parse_all_dates_in_rus(base)
+
+    for entry in base["documents"]:
+        data = dict(entry["data"])
+        for key, value in base.items():
+            if key in ("documents", "print_settings"):
+                continue
+            if key.endswith("_rus"):
+                data[key] = value
+                source_key = key[:-4]
+                if source_key in base:
+                    data[source_key] = base[source_key]
+                continue
+            if key not in data or key in ("DoctorName", "HeadOfDepartment", "DepartmentName"):
+                data[key] = value
+        with dry_render():
+            DocParser.finalize_document(entry, data, None)
+        expect(isinstance(data.get("IncomeDate"), datetime.datetime),
+               f"{entry['kind']}: IncomeDate должна быть datetime после merge+finalize")
+        expect(isinstance(data.get("OutComeDate"), datetime.datetime),
+               f"{entry['kind']}: OutComeDate должна быть datetime после merge+finalize")
+    return "merge *_rus + строковые даты: OK"
+
+
 def verify_case(data):
     original_condition = data["PatientCondition"]
     with dry_render():
@@ -445,6 +500,7 @@ def run():
     run_check("отказ: поля обхода", check_refusal_fields, report)
     run_check("diaries: динамика состояния", check_condition_dynamics, report)
     run_check("documents: порядок рендера", check_document_contract, report)
+    run_check("documents: merge дат *_rus", check_document_merge_dates, report)
 
     for case in test_data.CASES:
         data = TrackedDict(test_data.make_case(case))
