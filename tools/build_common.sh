@@ -37,7 +37,20 @@ rm -rf "$DIST_LINUX"
 mkdir -p "$DIST_LINUX/Output/ALL_HYSTORY" "$DIST_LINUX/lib" "$DIST_LINUX/plugins"
 cp "${BUILD_LINUX}/PatientBase" "$DIST_LINUX/"
 cp "${CLIENT}/DocParser.bin" "${CLIENT}/settings.ini" "$DIST_LINUX/"
-cp -r "${CLIENT}/Sources_files" "${CLIENT}/шаблоны_основных_документов" "$DIST_LINUX/"
+cp -r "${CLIENT}/Sources_files" "$DIST_LINUX/"
+if [ -d "${CLIENT}/шаблоны_основных_документов" ]; then
+    cp -r "${CLIENT}/шаблоны_основных_документов" "$DIST_LINUX/"
+elif [ -d "${CLIENT}/шаблоны" ]; then
+    cp -r "${CLIENT}/шаблоны" "$DIST_LINUX/"
+    # Keep backward-compatible top-level templates for default department.
+    default_templates="${CLIENT}/шаблоны/travma/шаблоны_основных_документов"
+    if [ ! -d "$default_templates" ]; then
+        default_templates="$(find "${CLIENT}/шаблоны" -maxdepth 3 -type d -name 'шаблоны_основных_документов' | sort | head -n 1)"
+    fi
+    if [ -n "${default_templates:-}" ] && [ -d "$default_templates" ]; then
+        cp -r "$default_templates" "$DIST_LINUX/"
+    fi
+fi
 chmod +x "$DIST_LINUX/DocParser.bin"
 
 # --- bundle Qt plugins -------------------------------------------------------
