@@ -38,20 +38,21 @@ mkdir -p "$DIST_LINUX/Output/ALL_HYSTORY" "$DIST_LINUX/lib" "$DIST_LINUX/plugins
 cp "${BUILD_LINUX}/PatientBase" "$DIST_LINUX/"
 cp "${CLIENT}/DocParser.bin" "${CLIENT}/settings.ini" "$DIST_LINUX/"
 cp -r "${CLIENT}/Sources_files" "$DIST_LINUX/"
-if [ -d "${CLIENT}/шаблоны_основных_документов" ]; then
-    cp -r "${CLIENT}/шаблоны_основных_документов" "$DIST_LINUX/"
-elif [ -d "${CLIENT}/шаблоны" ]; then
-    cp -r "${CLIENT}/шаблоны" "$DIST_LINUX/"
-    # Keep backward-compatible top-level templates for default department.
-    default_templates="${CLIENT}/шаблоны/travma/шаблоны_основных_документов"
-    if [ ! -d "$default_templates" ]; then
-        default_templates="$(find "${CLIENT}/шаблоны" -maxdepth 3 -type d -name 'шаблоны_основных_документов' | sort | head -n 1)"
-    fi
-    if [ -n "${default_templates:-}" ] && [ -d "$default_templates" ]; then
-        cp -r "$default_templates" "$DIST_LINUX/"
-    fi
-fi
 chmod +x "$DIST_LINUX/DocParser.bin"
+
+# Templates are not bundled yet: the per-department layout is still being
+# finalised. Point TEMPLATES_DIR at a ready folder to include it, or let the
+# developer copy шаблоны_основных_документов/ into dist-$TARGET manually.
+TEMPLATES_SRC="${TEMPLATES_DIR:-${CLIENT}/шаблоны_основных_документов}"
+if [ "${TEMPLATES_SRC#/}" = "$TEMPLATES_SRC" ]; then
+    TEMPLATES_SRC="${REPO_ROOT}/${TEMPLATES_SRC}"
+fi
+if [ -d "$TEMPLATES_SRC" ]; then
+    cp -r "$TEMPLATES_SRC" "$DIST_LINUX/шаблоны_основных_документов"
+else
+    echo "WARNING: templates not bundled (looked in $TEMPLATES_SRC)." >&2
+    echo "         Add шаблоны_основных_документов/ to $DIST_LINUX manually before deployment." >&2
+fi
 
 # --- bundle Qt plugins -------------------------------------------------------
 QT_PLUGINS="$("$QMAKE" -query QT_INSTALL_PLUGINS)"
@@ -93,8 +94,12 @@ if [ -f "${CLIENT}/icon.png" ]; then
 else
     echo "WARNING: client/icon.png not found - the shortcut will have no icon." >&2
 fi
-cp "${REPO_ROOT}/tools/install.sh" "$DIST_LINUX/install.sh"
-chmod +x "$DIST_LINUX/install.sh"
+if [ -f "${REPO_ROOT}/tools/install.sh" ]; then
+    cp "${REPO_ROOT}/tools/install.sh" "$DIST_LINUX/install.sh"
+    chmod +x "$DIST_LINUX/install.sh"
+else
+    echo "WARNING: tools/install.sh not found - the package will not include the menu/desktop installer." >&2
+fi
 
 # --- sanity checks -----------------------------------------------------------
 echo
@@ -110,4 +115,11 @@ tar -czf "$ARCHIVE" -C "$REPO_ROOT" --transform "s,^dist-${TARGET},PatientBase,"
 echo
 echo "Built:   $DIST_LINUX"
 echo "Archive: $ARCHIVE"
-echo "Edit settings.ini (host/user/password), then run ./install.sh once to get the menu entry and desktop icon."
+if [ ! -d "$DIST_LINUX/шаблоны_основных_документов" ]; then
+    echo "Templates: not bundled. Copy шаблоны_основных_документов/ into $DIST_LINUX before deployment."
+fi
+if [ -f "$DIST_LINUX/install.sh" ]; then
+    echo "Edit settings.ini (host/user/password), then run ./install.sh once to get the menu entry and desktop icon."
+else
+    echo "Edit settings.ini (host/user/password), then run ./run.sh to start PatientBase."
+fi
