@@ -16,7 +16,8 @@
   Without `-PgBin`, `libpq.dll` is not bundled and the client fails on machines without PostgreSQL.
 - Linux/РЕД ОС entrypoints are `./build_redos7.sh` and `./build_redos8.sh`; add `--install-deps` to install packages first. RED OS 7 allows Qt 5 fallback; RED OS 8 is Qt 6 only. `tools/build_common.sh` is a shared script; do not run it directly.
 - Build outputs (`build-win/`, `dist-win/`, `build-redos*/`, `dist-redos*/`, `*.zip`, `*.tar.gz`) are generated/ignored; do not treat them as source.
-- Current packaging bug: Windows packaging copies `tools/install.bat`, but `tools/build_common.sh` copies `tools/install.sh`. Only `install.bat` exists, so Linux builds fail/stop there until `install.sh` is added or the copy is removed.
+- Current packaging bug: Windows packaging copies `tools/install.bat`, but `tools/build_common.sh` expects `tools/install.sh`. Only `install.bat` exists, so Linux builds warn and skip the menu installer until `install.sh` is added.
+- Linux templates are intentionally not bundled yet: the per-department layout is still being finalised. Set `TEMPLATES_DIR=...` to include a ready folder, or copy `шаблоны_основных_документов/` into `dist-<target>/` manually.
 
 ## Architecture facts that are easy to miss
 
