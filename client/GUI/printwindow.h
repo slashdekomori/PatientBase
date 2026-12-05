@@ -29,9 +29,6 @@ public:
     // case_id <= 0 означает, что случай ещё не сохранён: кнопка записи в БД будет недоступна
     void SetCaseContext(int case_id);
 
-    // Вызывается при закрытии приложения, чтобы не блокировать выход вопросом о DOCX.
-    void DisableCloseSavePrompt();
-
 protected:
     void closeEvent(QCloseEvent* event) override;
     void reject() override;
@@ -50,6 +47,10 @@ private:
     struct DbDocumentData {
         QString file_name;
         QByteArray content;
+        QString sha256;
+        QDateTime updated_at;
+        QDateTime source_mtime;
+        qint64 source_size = -1;
     };
 
     void ResetDocumentContext();
@@ -57,11 +58,11 @@ private:
     void SetSaveButtonVisible(bool visible);
     void SetClientBlocked(bool blocked);
     QString AllHystoryFilePath() const;
-    void BindDocumentFile(const QString& file_path);
-    void FinalizeDocumentFiles();
+    // file_ready: файл уже существует (открыт из базы/локально), можно показать кнопку сохранения.
+    void BindDocumentFile(const QString& file_path, bool file_ready = false);
+    // Перед печатью всей истории решаем, показывать готовый файл или генерировать заново.
     bool TryUseExistingAllHystory(const QString& local_path,
                                   const DbDocumentData* db_document);
-    bool ConfirmCloseAndSave();
     Ui::PrintWindow *ui;
     WidgetHandler& widget_handler_;
     JSONPrinter json_printer_;
@@ -71,11 +72,8 @@ private:
     int current_case_id_ = -1;
     int pending_case_id_ = -1;
     QString pending_file_path_;
-    QString alternative_file_path_;
-    QDateTime alternative_viewed_at_;
     QString pending_kind_;
     bool document_saved_ = false;
-    bool skip_close_save_prompt_ = false;
 
     std::vector<std::string> CollectDocumentsToParse();
     QString doc_parser_FilePath = "DocParser.exe";

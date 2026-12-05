@@ -6,6 +6,7 @@
 #include <QPushButton>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QtGlobal>
@@ -21,43 +22,6 @@
 
 namespace {
 
-void WriteDocumentToFile(const QByteArray& content,
-                         const QString& file_path,
-                         QString* error)
-{
-    const QFileInfo info(file_path);
-    QDir dir = info.absoluteDir();
-    if (!dir.exists() && !dir.mkpath(".")) {
-        if (error) {
-            *error = QString("Не удалось создать каталог: %1").arg(dir.absolutePath());
-        }
-        return;
-    }
-
-    QFile file(file_path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error) {
-            *error = file.errorString();
-        }
-        return;
-    }
-    if (file.write(content) != content.size()) {
-        file.close();
-        if (error) {
-            *error = "Не удалось записать документ из базы";
-        }
-        return;
-    }
-    file.close();
-}
-
-QString DbCopyPath(const QString& local_path)
-{
-    const QFileInfo info(local_path);
-    return info.absoluteDir().filePath(
-        QString("%1 (из БД).%2").arg(info.completeBaseName(), info.suffix()));
-}
-
 QString SafeFileName(const QString& file_name, const QString& fallback)
 {
     const QString name = QFileInfo(file_name).fileName();
@@ -70,6 +34,68 @@ QString SafeFileName(const QString& file_name, const QString& fallback)
 void OpenDocument(const QString& file_path)
 {
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(file_path).absoluteFilePath()));
+}
+
+bool WriteDocumentToFile(const QByteArray& content,
+                         const QString& file_path,
+                         QString* error)
+{
+    const QFileInfo info(file_path);
+    QDir dir = info.absoluteDir();
+    if (!dir.exists() && !dir.mkpath(".")) {
+        if (error) {
+            *error = QString("Не удалось создать каталог: %1").arg(dir.absolutePath());
+        }
+        return false;
+    }
+
+    QFile file(file_path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) {
+            *error = file.errorString();
+        }
+        return false;
+    }
+    if (file.write(content) != content.size()) {
+        file.close();
+        if (error) {
+            *error = "Не удалось записать документ из базы";
+        }
+        return false;
+    }
+    file.close();
+    return true;
+}
+
+QByteArray HashFile(const QString& file_path, QString* error)
+{
+    QFile file(file_path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = file.errorString();
+        }
+        return QByteArray();
+    }
+    return QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex();
+}
+
+bool IsValidDocx(const QString& file_path, QString* error)
+{
+    QFile file(file_path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = file.errorString();
+        }
+        return false;
+    }
+    const QByteArray header = file.read(4);
+    if (header != QByteArray::fromHex("504b0304")) {
+        if (error) {
+            *error = QStringLiteral("Файл повреждён: это не DOCX/ZIP");
+        }
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -123,18 +149,6 @@ void PrintWindow::AllHystoryCheked() {
         }
     }
 }
-
-// void PrintWindow::LaunchDocParser() {
-//     DocParser = std::make_unique<QProcess>(this);
-//     DocParser->start(doc_parser_FilePath);
-//     if (!DocParser->waitForStarted()) {
-//         QMessageBox::warning(this, "Не удалось запустить процесс: DocParser", DocParser->errorString());
-//         // Удаляем объект в случае ошибки
-//         DocParser.get()->deleteLater();
-//     }
-// }
-
-
 
 void PrintWindow::LaunchDocParser() {
     QString doc_parser_FilePath;
@@ -194,7 +208,6 @@ void PrintWindow::SetCaseContext(int case_id)
     // Кэш сгенерированных дневников привязан к случаю: новый случай должен
     // начинаться с нового раунда Current*, но не перерандомливать старый.
     json_printer_.SetCaseContext(case_id);
-    skip_close_save_prompt_ = false;
     SetSaveButtonVisible(false);
 }
 
@@ -202,8 +215,6 @@ void PrintWindow::ResetDocumentContext()
 {
     pending_case_id_ = current_case_id_;
     pending_file_path_.clear();
-    alternative_file_path_.clear();
-    alternative_viewed_at_ = QDateTime();
     pending_kind_.clear();
     document_saved_ = false;
     SetSaveButtonVisible(false);
@@ -236,7 +247,7 @@ void PrintWindow::SetClientBlocked(bool blocked)
     }
 }
 
-void PrintWindow::BindDocumentFile(const QString& file_path)
+void PrintWindow::BindDocumentFile(const QString& file_path, bool file_ready)
 {
     pending_case_id_ = current_case_id_;
     pending_file_path_ = file_path;
@@ -244,11 +255,13 @@ void PrintWindow::BindDocumentFile(const QString& file_path)
     document_saved_ = false;
 
     const bool can_save = pending_case_id_ > 0;
-    // DOCX ещё не готов: кнопка появится только после "file complite".
-    SetSaveButtonVisible(false);
+    // При генерации кнопка появится после "file complite"; при открытии готового файла — сразу.
+    SetSaveButtonVisible(file_ready && can_save);
     ui->PrintButton->setEnabled(true);
     if (can_save) {
-        ui->LoadLable->setText(QString("Файл истории: %1").arg(file_path));
+        ui->LoadLable->setText(file_ready
+                                   ? QString("Файл истории готов: %1").arg(file_path)
+                                   : QString("Файл истории: %1").arg(file_path));
     } else {
         ui->LoadLable->setText(
             QString("Открыт файл: %1. Случай не сохранён, запись в базу недоступна.")
@@ -263,144 +276,170 @@ bool PrintWindow::TryUseExistingAllHystory(const QString& local_path,
     const bool local_exists = local_info.exists() && local_info.isFile() &&
                               local_info.size() > 0;
 
-    if (db_document && local_exists) {
-        QMessageBox ask(this);
-        ask.setIcon(QMessageBox::Question);
-        ask.setWindowTitle("Вся история");
-        ask.setText(QStringLiteral("В базе и локально есть история. Что открыть?"));
-        QAbstractButton* open_db = ask.addButton("Из БД", QMessageBox::AcceptRole);
-        QAbstractButton* open_local = ask.addButton("Локальный", QMessageBox::AcceptRole);
-        QAbstractButton* open_both = ask.addButton("Оба (сравнить)", QMessageBox::AcceptRole);
-        QAbstractButton* regenerate = ask.addButton("Сгенерировать новый", QMessageBox::DestructiveRole);
-        ask.addButton("Отмена", QMessageBox::RejectRole);
-        ask.exec();
-
-        QAbstractButton* clicked = ask.clickedButton();
-        if (clicked == regenerate) {
-            return false;
-        }
-        if (clicked != open_db && clicked != open_both && clicked != open_local) {
-            return true;
-        }
-
-        QString db_path;
-        if (clicked == open_db || clicked == open_both) {
-            db_path = DbCopyPath(local_path);
-            QString db_error;
-            WriteDocumentToFile(db_document->content, db_path, &db_error);
-            if (!db_error.isEmpty()) {
-                QMessageBox::warning(this, "Ошибка", db_error);
-                BindDocumentFile(local_path);
-                OpenDocument(local_path);
-                return true;
-            }
-        }
-
-        if (clicked == open_db) {
-            alternative_file_path_ = local_path;
-            alternative_viewed_at_ = QDateTime::currentDateTime();
-            BindDocumentFile(db_path);
-            OpenDocument(db_path);
-            return true;
-        }
-
-        if (clicked == open_local) {
-            alternative_file_path_ = db_path;
-            alternative_viewed_at_ = QDateTime::currentDateTime();
-            BindDocumentFile(local_path);
-            OpenDocument(local_path);
-            return true;
-        }
-
-        alternative_viewed_at_ = QDateTime::currentDateTime();
-        OpenDocument(local_path);
-        OpenDocument(db_path);
-
-        QMessageBox choose(this);
-        choose.setIcon(QMessageBox::Question);
-        choose.setWindowTitle("Вся история");
-        choose.setText(QStringLiteral("Какой файл связать с кнопкой «Сохранить в базу»? "
-                                      "Запись в базу произойдёт только после нажатия кнопки."));
-        QAbstractButton* use_local = choose.addButton("Локальный", QMessageBox::AcceptRole);
-        QAbstractButton* use_db = choose.addButton("Из БД", QMessageBox::AcceptRole);
-        QAbstractButton* choose_regenerate = choose.addButton("Сгенерировать новый", QMessageBox::DestructiveRole);
-        choose.addButton("Отмена", QMessageBox::RejectRole);
-        choose.exec();
-
-        QAbstractButton* choice = choose.clickedButton();
-        if (choice == use_local) {
-            alternative_file_path_ = db_path;
-            BindDocumentFile(local_path);
-        } else if (choice == use_db) {
-            alternative_file_path_ = local_path;
-            BindDocumentFile(db_path);
-        } else if (choice == choose_regenerate) {
-            // Локальный файл будет перезаписан новой историей, невалидной остаётся копия из БД.
-            alternative_file_path_ = db_path;
-            return false;
-        }
-        return true;
+    const QString base_name = local_info.completeBaseName();
+    if (base_name.contains(QStringLiteral("(из БД)")) ||
+        base_name.contains(QStringLiteral("(загружено в БД")) ||
+        base_name.contains(QStringLiteral("(not valid"))) {
+        return false;
     }
 
-    if (db_document) {
-        QMessageBox ask(this);
-        ask.setIcon(QMessageBox::Question);
-        ask.setWindowTitle("Вся история");
-        ask.setText(QStringLiteral("В базе есть история, локального файла нет. "
-                                   "Открыть документ из базы или сгенерировать новую историю болезни?"));
-        QAbstractButton* open_db = ask.addButton("Открыть из базы", QMessageBox::AcceptRole);
-        QAbstractButton* regenerate = ask.addButton("Сгенерировать новый", QMessageBox::DestructiveRole);
-        ask.addButton("Отмена", QMessageBox::RejectRole);
-        ask.exec();
+    if (!db_document && !local_exists) {
+        return false;
+    }
 
-        if (ask.clickedButton() == regenerate) {
-            return false;
-        }
-        if (ask.clickedButton() != open_db) {
-            return true;
-        }
-
-        const QString fallback = local_info.fileName();
+    const auto write_db_copy = [this, &local_info, db_document](QString* out_path) -> bool {
         QString db_path = QDir(local_info.absolutePath())
-                              .filePath(SafeFileName(db_document->file_name, fallback));
-        if (QFileInfo::exists(db_path)) {
-            db_path = DbCopyPath(local_path);
-        }
-
+                              .filePath(SafeFileName(db_document->file_name, local_info.fileName()));
         QString db_error;
-        WriteDocumentToFile(db_document->content, db_path, &db_error);
+        if (QFileInfo::exists(db_path) && !QFile::remove(db_path)) {
+            db_error = QStringLiteral("Закройте файл в Word и повторите.");
+        }
         if (!db_error.isEmpty()) {
             QMessageBox::warning(this, "Ошибка", db_error);
+            return false;
+        }
+        if (!WriteDocumentToFile(db_document->content, db_path, &db_error)) {
+            QMessageBox::warning(this, "Ошибка", db_error);
+            return false;
+        }
+        if (out_path) {
+            *out_path = db_path;
+        }
+        return true;
+    };
+
+    const auto ask_simple = [this](const QString& text) -> int {
+        QMessageBox ask(this);
+        ask.setIcon(QMessageBox::Question);
+        ask.setWindowTitle(QStringLiteral("Вся история"));
+        ask.setText(text);
+        QAbstractButton* open_existing =
+            ask.addButton(QStringLiteral("Открыть ранее редактированный случай"), QMessageBox::AcceptRole);
+        QAbstractButton* regenerate =
+            ask.addButton(QStringLiteral("Сгенерировать новый"), QMessageBox::DestructiveRole);
+        ask.addButton(QStringLiteral("Отмена"), QMessageBox::RejectRole);
+        ask.exec();
+        if (ask.clickedButton() == open_existing) {
+            return 1;
+        }
+        if (ask.clickedButton() == regenerate) {
+            return 2;
+        }
+        return 0;
+    };
+
+    const QString open_or_generate = QStringLiteral("Открыть ранее редактированный случай ") +
+                                     QStringLiteral("или сгенерировать новую историю?");
+
+    if (db_document && !local_exists) {
+        const int choice = ask_simple(QStringLiteral("В базе данных уже есть история болезни по этому случаю.\n") + open_or_generate);
+        if (choice == 2) {
+            return false;
+        }
+        if (choice != 1) {
             return true;
         }
-
-        BindDocumentFile(db_path);
+        QString db_path;
+        if (!write_db_copy(&db_path)) {
+            return true;
+        }
+        BindDocumentFile(db_path, true);
         OpenDocument(db_path);
         return true;
     }
 
-    if (local_exists) {
-        QMessageBox ask(this);
-        ask.setIcon(QMessageBox::Question);
-        ask.setWindowTitle("Вся история");
-        ask.setText(QStringLiteral("Локальный файл истории есть, в базе его нет. "
-                                   "Открыть локальный файл или сгенерировать новую историю болезни?"));
-        QAbstractButton* open_local = ask.addButton("Открыть локальный", QMessageBox::AcceptRole);
-        QAbstractButton* regenerate = ask.addButton("Сгенерировать новый", QMessageBox::DestructiveRole);
-        ask.addButton("Отмена", QMessageBox::RejectRole);
-        ask.exec();
-
-        if (ask.clickedButton() == regenerate) {
+    if (!db_document && local_exists) {
+        const int choice = ask_simple(QStringLiteral("Локальный файл истории уже существует.\n") + open_or_generate);
+        if (choice == 2) {
             return false;
         }
-        if (ask.clickedButton() == open_local) {
-            BindDocumentFile(local_path);
+        if (choice == 1) {
+            BindDocumentFile(local_path, true);
             OpenDocument(local_path);
         }
         return true;
     }
 
-    return false;
+    QString local_hash_error;
+    const QByteArray local_hash = HashFile(local_path, &local_hash_error);
+    const bool hashes_known = local_hash_error.isEmpty() && !local_hash.isEmpty();
+    const bool same_content = hashes_known &&
+                              db_document->sha256.compare(QString::fromLatin1(local_hash),
+                                                          Qt::CaseInsensitive) == 0;
+
+    if (same_content) {
+        const int choice = ask_simple(QStringLiteral("Найдена ранее сохраненная история болезни.\n") + open_or_generate);
+        if (choice == 2) {
+            return false;
+        }
+        if (choice == 1) {
+            BindDocumentFile(local_path, true);
+            OpenDocument(local_path);
+        }
+        return true;
+    }
+
+    const QDateTime local_mtime = local_info.lastModified();
+    const QDateTime db_source_mtime = db_document->source_mtime;
+    const bool db_source_known = db_source_mtime.isValid();
+    const QDateTime db_time = db_source_known ? db_source_mtime : db_document->updated_at;
+    const bool db_time_known = db_time.isValid();
+
+    QString newer_text = QStringLiteral("нельзя надёжно определить, какая версия новее");
+    if (db_time_known) {
+        const qint64 diff = local_mtime.toSecsSinceEpoch() - db_time.toSecsSinceEpoch();
+        if (diff > 10 * 60) {
+            newer_text = QStringLiteral("локальный файл");
+        } else if (diff < -10 * 60) {
+            newer_text = QStringLiteral("версия из базы");
+        }
+    }
+
+    QString text = QStringLiteral("Найдены две версии истории, содержимое отличается.\n\nЛокальный файл: изменён %1\nВерсия в базе: %2\nНовее: %3\n\nКакую версию открыть?")
+                       .arg(local_mtime.toString(QStringLiteral("dd.MM.yyyy HH:mm")),
+                            db_source_known
+                                ? QStringLiteral("файл от %1")
+                                      .arg(db_source_mtime.toString(QStringLiteral("dd.MM.yyyy HH:mm")))
+                                : QStringLiteral("время исходного файла неизвестно, сохранена в БД %1")
+                                      .arg(db_document->updated_at.toString(QStringLiteral("dd.MM.yyyy HH:mm"))),
+                            newer_text);
+
+    if (!hashes_known) {
+        text.prepend(QStringLiteral("Не удалось сравнить файлы по содержанию.\n\n"));
+    }
+
+    QMessageBox ask(this);
+    ask.setIcon(QMessageBox::Question);
+    ask.setWindowTitle(QStringLiteral("Вся история"));
+    ask.setText(text);
+    QAbstractButton* open_local =
+        ask.addButton(QStringLiteral("Открыть локальный файл"), QMessageBox::AcceptRole);
+    QAbstractButton* open_db =
+        ask.addButton(QStringLiteral("Открыть версию из базы"), QMessageBox::AcceptRole);
+    QAbstractButton* regenerate =
+        ask.addButton(QStringLiteral("Сгенерировать новый"), QMessageBox::DestructiveRole);
+    ask.addButton(QStringLiteral("Отмена"), QMessageBox::RejectRole);
+    ask.exec();
+
+    QAbstractButton* clicked = ask.clickedButton();
+    if (clicked == regenerate) {
+        return false;
+    }
+    if (clicked == open_local) {
+        BindDocumentFile(local_path, true);
+        OpenDocument(local_path);
+        return true;
+    }
+    if (clicked == open_db) {
+        QString db_path;
+        if (!write_db_copy(&db_path)) {
+            return true;
+        }
+        BindDocumentFile(db_path, true);
+        OpenDocument(db_path);
+        return true;
+    }
+    return true;
 }
 
 QString PrintWindow::AllHystoryFilePath() const
@@ -446,6 +485,10 @@ void PrintWindow::print_button_clicked(){
                 } else if (document.has_value() && !document->content.isEmpty()) {
                     db_document.file_name = document->file_name;
                     db_document.content = document->content;
+                    db_document.sha256 = document->sha256;
+                    db_document.updated_at = document->updated_at;
+                    db_document.source_mtime = document->source_mtime;
+                    db_document.source_size = document->source_size;
                     db_ptr = &db_document;
                 }
             }
@@ -502,8 +545,6 @@ std::vector<std::string> PrintWindow::CollectDocumentsToParse() {
     return doc_to_parse;
 }
 
-
-
 void PrintWindow::updateProgressBar(const QString& value){
     // Обновляем прогресс бар
     ui->LoadLable->setText(value);
@@ -543,20 +584,7 @@ void PrintWindow::HandleDocParserOutput()
                 }
             }
         }
-        // Пример: парсинг выводимых данных для получения значения прогресса
-        // Предположим, что вывод содержит строку "Progress: 50"
-
-        // QRegularExpressionMatch match = regex.match(outputString);
-        // if (match.hasMatch()) {
-        //     QString progressValue = match.captured(1);
-        //     updateProgressBar(progressValue);
-        //     // if (progressValue == 100) {
-        //     //     updateProgressBar(0);
-
-        //     // }
-        // }
     }
-    // hide();
 }
 
 bool PrintWindow::SaveToDatabase()
@@ -565,113 +593,40 @@ bool PrintWindow::SaveToDatabase()
         return false;
     }
 
+    const QFileInfo info(pending_file_path_);
+    if (!info.exists() || !info.isFile()) {
+        QMessageBox::warning(this, "Сохранение в базу",
+                             QStringLiteral("Файл ещё не появился. Дождитесь окончания вывода DocParser."));
+        return false;
+    }
+
+    QString validation_error;
+    if (!IsValidDocx(pending_file_path_, &validation_error)) {
+        QMessageBox::warning(this, "Сохранение в базу", validation_error);
+        return false;
+    }
+
     QString error;
-    if (!documents_->SaveFile(pending_case_id_, pending_kind_, pending_file_path_, &error)) {
+    if (!documents_->SaveFile(pending_case_id_, pending_kind_, pending_file_path_,
+                              info.lastModified(), info.size(), &error)) {
         ui->LoadLable->setText("Не удалось сохранить документ в базу");
         QMessageBox::warning(this, "Ошибка сохранения в базу", error);
         return false;
     }
 
     document_saved_ = true;
-    FinalizeDocumentFiles();
     ui->LoadLable->setText(QString("Документ сохранён в базу данных: %1").arg(pending_file_path_));
     QMessageBox::information(this, "Сохранено в базу",
                              "Актуальная версия документа сохранена в базу данных.");
     return true;
 }
 
-bool PrintWindow::ConfirmCloseAndSave()
-{
-    if (skip_close_save_prompt_) {
-        return true;
-    }
-    if (pending_case_id_ <= 0 || pending_file_path_.isEmpty() || document_saved_) {
-        return true;
-    }
-
-    const QFileInfo info(pending_file_path_);
-    if (!info.exists() || !info.isFile() || info.size() <= 0) {
-        // Вариант А: файл ещё не появился — закрываем окно без вопроса.
-        return true;
-    }
-
-    QMessageBox ask(this);
-    ask.setIcon(QMessageBox::Question);
-    ask.setWindowTitle("Закрытие окна печати");
-    ask.setText(QStringLiteral("Отправить файл в базу данных или оставить локально?\n\n%1")
-                    .arg(info.absoluteFilePath()));
-    // Закрытие окна печати не должно блокироваться кнопкой «Отмена»:
-    // пользователь выбирает только судьбу файла — в базу или оставить локально.
-    QAbstractButton* save = ask.addButton("Отправить в базу", QMessageBox::AcceptRole);
-    ask.addButton("Оставить локально", QMessageBox::RejectRole);
-    ask.exec();
-
-    if (ask.clickedButton() == save) {
-        return SaveToDatabase();
-    }
-    // Esc, крестик в самом вопросе и «Оставить локально» означают одно —
-    // закрыть окно, не сохраняя документ в базу.
-    return true;
-}
-
 void PrintWindow::closeEvent(QCloseEvent* event)
 {
-    if (!ConfirmCloseAndSave()) {
-        event->ignore();
-        return;
-    }
     QDialog::closeEvent(event);
 }
 
 void PrintWindow::reject()
 {
-    if (!ConfirmCloseAndSave()) {
-        return;
-    }
     QDialog::reject();
-}
-
-void PrintWindow::DisableCloseSavePrompt()
-{
-    skip_close_save_prompt_ = true;
-}
-
-void PrintWindow::FinalizeDocumentFiles()
-{
-    const QString selected_before = pending_file_path_;
-    if (selected_before.isEmpty()) {
-        alternative_file_path_.clear();
-        return;
-    }
-
-    const QString selected_target =
-        CaseDocumentRepository::StatusSuffixPath(selected_before,
-                                                 QStringLiteral("загружено в БД"),
-                                                 QDateTime::currentDateTime());
-    if (selected_target == selected_before) {
-        ui->LoadLable->setText("Файл уже помечен как загруженный в базу");
-    } else if (QFile::rename(selected_before, selected_target)) {
-        pending_file_path_ = selected_target;
-    } else {
-        QMessageBox::warning(this, "Ошибка",
-                             QString("Документ сохранён в базу, но не удалось переименовать файл:\n%1")
-                                 .arg(selected_before));
-    }
-
-    if (!alternative_file_path_.isEmpty() && alternative_file_path_ != selected_before) {
-        const QDateTime viewed_at = alternative_viewed_at_.isValid()
-                                        ? alternative_viewed_at_
-                                        : QDateTime::currentDateTime();
-        const QString alternative_target =
-            CaseDocumentRepository::StatusSuffixPath(alternative_file_path_,
-                                                     QStringLiteral("not valid"), viewed_at);
-        if (alternative_target != alternative_file_path_ &&
-            !QFile::rename(alternative_file_path_, alternative_target)) {
-            QMessageBox::warning(this, "Ошибка",
-                                 QString("Не удалось пометить неиспользуемую копию:\n%1")
-                                     .arg(alternative_file_path_));
-        }
-    }
-
-    alternative_file_path_.clear();
 }

@@ -17,6 +17,7 @@ SOURCES += \
     Common/departmentinfostorage.cpp \
     Common/departmentinforepository.cpp \
     Common/diariesparser.cpp \
+    Common/documentsync.cpp \
     GUI/addanaliseswindow.cpp \
     GUI/database.cpp \
     GUI/localhistoryimportdialog.cpp \
@@ -35,6 +36,7 @@ HEADERS += \
     Common/departmentinfostorage.h \
     Common/departmentinforepository.h \
     Common/diariesparser.h \
+    Common/documentsync.h \
     GUI/addanaliseswindow.h \
     GUI/database.h \
     GUI/localhistoryimportdialog.h \

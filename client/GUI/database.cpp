@@ -4,13 +4,19 @@
 #include "ui_database.h"
 
 #include "Common/departmentinforepository.h"
+#include "Common/documentsync.h"
 
 #include <QAction>
 #include <QCompleter>
+#include <QCoreApplication>
 #include <QDate>
+#include <QDesktopServices>
+#include <QDir>
 #include <QMessageBox>
 #include <QSignalBlocker>
+#include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 
 namespace {
@@ -93,6 +99,9 @@ DataBase::DataBase(QWidget *parent)
 {
     ui->setupUi(this);
 
+    // Для queued-сигнала из фонового потока синхронизации DOCX.
+    qRegisterMetaType<DocumentSyncResult>("DocumentSyncResult");
+
     autosave_timer_ = new QTimer(this);
     autosave_timer_->setSingleShot(true);
     autosave_timer_->setInterval(kAutosaveDelayMs);
@@ -131,13 +140,15 @@ DataBase::DataBase(QWidget *parent)
     if (autosave_timer_) {
         autosave_timer_->stop();
     }
+
+    // Проверка локальных историй после запуска: не блокирует UI.
+    StartDocxSync();
 }
 
 
 
 
 void DataBase::closeEvent(QCloseEvent *event){
-    print_window->DisableCloseSavePrompt();
     if (autosave_timer_) {
         autosave_timer_->stop();
     }
@@ -154,6 +165,13 @@ void DataBase::closeEvent(QCloseEvent *event){
                 event->ignore();
                 return;
             }
+        }
+    }
+    if (docx_sync_thread_ && docx_sync_thread_->isRunning()) {
+        docx_sync_thread_->requestInterruption();
+        docx_sync_thread_->quit();
+        if (!docx_sync_thread_->wait(5000)) {
+            docx_sync_thread_->wait(1000);
         }
     }
     if (print_window->DocParser && print_window->DocParser->state() == QProcess::Running) {
@@ -193,6 +211,7 @@ void DataBase::ConnectAll() {
     }
     connect(ui->make_copy_action, &QAction::triggered, this, &DataBase::on_copy_triggered);
     connect(ui->import_local_histories_action, &QAction::triggered, this, &DataBase::ImportLocalHistories);
+    connect(ui->open_sync_log_action, &QAction::triggered, this, &DataBase::OpenDocxSyncLog);
 }
 
 void DataBase::ConnectMedicines(){
@@ -266,6 +285,7 @@ void DataBase::SetSettings() {
 void DataBase::FillForms(std::unordered_map<QString, QVariant>&& widgets_data) {
 
     widget_handler_.FillForms(std::move(widgets_data));
+    last_income_date_ = ui->IncomeDate->dateTime();
 
     const auto dop_rows = BuildDopObservationRows(widgets_data);
     // Не помечаем открытый случай как изменённый только потому, что заполнили формы.
@@ -356,18 +376,39 @@ void DataBase::SaveButtonClicked() {
 
 
 void DataBase::on_IncomeDate_editingFinished() {
+    // Реагируем только на реальное изменение значения: правый клик/копирование
+    // не должны открывать модальный диалог и перезаписывать даты.
+    if (handling_income_date_edit_ || !ui || !ui->IncomeDate) {
+        return;
+    }
+
+    const QDateTime new_value = ui->IncomeDate->dateTime();
+    if (last_income_date_.isValid() && last_income_date_ == new_value) {
+        return;
+    }
+    last_income_date_ = new_value;
+
+    handling_income_date_edit_ = true;
+    // Модальный диалог не должен переоткрываться из повторного editingFinished.
+    QObject::disconnect(ui->IncomeDate, &QDateTimeEdit::editingFinished,
+                        this, &DataBase::on_IncomeDate_editingFinished);
+
     auto dates_widgets = widget_handler_.GetAllDates();
-    // RAII гарантирует разблокировку signals и при досрочном выходе из функции.
     QSignalBlocker income_date_blocker(ui->IncomeDate);
 
     if (dates_is_filled) {
         QMessageBox::StandardButton reply;
-        reply = QMessageBox::question(this, "Вы уже вводили дату поступления", "Вы хотите перезаписать все остальные даты?",
+        reply = QMessageBox::question(this, "Вы уже вводили дату поступления",
+                                      "Вы хотите перезаписать все остальные даты?",
                                       QMessageBox::Yes | QMessageBox::No);
         if (reply == QMessageBox::No) {
+            handling_income_date_edit_ = false;
+            QObject::connect(ui->IncomeDate, &QDateTimeEdit::editingFinished,
+                             this, &DataBase::on_IncomeDate_editingFinished);
             return;
         }
     }
+
     for (auto& widget : dates_widgets) {
         widget->blockSignals(true);
         if (const auto& date_edit = qobject_cast<QDateEdit*>(widget)) {
@@ -375,7 +416,6 @@ void DataBase::on_IncomeDate_editingFinished() {
                 date_edit != ui->AIGDate &&
                 date_edit != ui->KokavDate) {
                 date_edit->setDate(ui->IncomeDate->date());
-
             }
         } else if (const auto& date_time_edit = qobject_cast<QDateTimeEdit*>(widget)) {
             if (date_time_edit != ui->IncomeDate) {
@@ -385,6 +425,10 @@ void DataBase::on_IncomeDate_editingFinished() {
         widget->blockSignals(false);
     }
     dates_is_filled = true;
+
+    handling_income_date_edit_ = false;
+    QObject::connect(ui->IncomeDate, &QDateTimeEdit::editingFinished,
+                     this, &DataBase::on_IncomeDate_editingFinished);
 }
 
 void DataBase::OutComeDateEditingFinished() {
@@ -1009,4 +1053,78 @@ void DataBase::ImportLocalHistories()
 {
     LocalHistoryImportDialog dialog(this, &case_documents_);
     dialog.exec();
+}
+
+void DataBase::OpenDocxSyncLog()
+{
+    const QString log_path = QDir(QCoreApplication::applicationDirPath()).filePath("Logs/docx_sync.log");
+    if (QFileInfo::exists(log_path)) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(log_path));
+    } else {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QDir(QCoreApplication::applicationDirPath()).filePath("Logs")));
+    }
+}
+
+void DataBase::StartDocxSync()
+{
+    if (docx_sync_thread_ && docx_sync_thread_->isRunning()) {
+        return;
+    }
+
+    auto* thread = new QThread(this);
+    auto* worker = new DocumentSyncWorker(QCoreApplication::applicationDirPath());
+    worker->moveToThread(thread);
+
+    connect(thread, &QThread::started, worker, &DocumentSyncWorker::run);
+    connect(worker, &DocumentSyncWorker::finished, this, &DataBase::HandleDocxSyncFinished);
+    connect(worker, &DocumentSyncWorker::finished, thread, &QThread::quit);
+    connect(worker, &DocumentSyncWorker::finished, worker, &QObject::deleteLater);
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, thread]() {
+        if (docx_sync_thread_ == thread) {
+            docx_sync_thread_ = nullptr;
+        }
+    });
+
+    docx_sync_thread_ = thread;
+    ui->statusbar->showMessage(QStringLiteral("Проверка локальных DOCX-историй..."));
+    thread->start();
+}
+
+void DataBase::HandleDocxSyncFinished(DocumentSyncResult result)
+{
+    if (result.lock_busy) {
+        ui->statusbar->showMessage(QStringLiteral("Синхронизация DOCX уже выполняется"), 5000);
+        return;
+    }
+
+    if (!result.fatal_error.isEmpty()) {
+        ui->statusbar->showMessage(QStringLiteral("Ошибка синхронизации DOCX (см. журнал)"), 10000);
+        return;
+    }
+
+    const int problems = result.conflicts + result.moved_not_found + result.ambiguous +
+                         result.unreadable + result.invalid + result.errors;
+    if (result.uploaded == 0 && result.deferred == 0 && problems == 0) {
+        ui->statusbar->showMessage(QStringLiteral("Синхронизация DOCX: изменений нет"), 5000);
+        return;
+    }
+
+    QString msg = QStringLiteral("Синхронизация DOCX: загружено %1").arg(result.uploaded);
+    if (result.deferred > 0) {
+        msg += QStringLiteral(", отложено %1").arg(result.deferred);
+    }
+    if (result.moved_not_found > 0) {
+        msg += QStringLiteral(", в not_founded %1").arg(result.moved_not_found);
+    }
+    if (result.conflicts > 0) {
+        msg += QStringLiteral(", конфликтов %1").arg(result.conflicts);
+    }
+    if (result.ambiguous > 0) {
+        msg += QStringLiteral(", неоднозначных %1").arg(result.ambiguous);
+    }
+    if (result.unreadable + result.invalid + result.errors > 0) {
+        msg += QStringLiteral(", ошибок %1").arg(result.unreadable + result.invalid + result.errors);
+    }
+    ui->statusbar->showMessage(msg, 15000);
 }

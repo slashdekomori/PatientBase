@@ -33,30 +33,6 @@ QString HashOf(const QByteArray& content)
 
 } // namespace
 
-QString CaseDocumentRepository::StatusSuffixPath(const QString& file_path,
-                                                 const QString& marker,
-                                                 const QDateTime& when)
-{
-    const QFileInfo info(file_path);
-    QString base = info.completeBaseName();
-    if (base.contains(marker)) {
-        return file_path;
-    }
-
-    base.remove(QStringLiteral(" (из БД)"));
-
-    const QString suffix = QString(" (%1 %2)")
-                               .arg(marker, when.toString(QStringLiteral("dd.MM.yyyy hh-mm")));
-    const QDir dir = info.absoluteDir();
-    const QString extension = info.suffix().isEmpty() ? QString() : "." + info.suffix();
-    QString candidate = dir.filePath(base + suffix + extension);
-    for (int number = 2; QFileInfo::exists(candidate); ++number) {
-        candidate = dir.filePath(QString("%1%2 %3%4")
-                                     .arg(base, suffix, QString::number(number), extension));
-    }
-    return candidate;
-}
-
 CaseDocumentRepository::CaseDocumentRepository()
 {
     static std::atomic<int> counter{0};
@@ -131,11 +107,27 @@ bool CaseDocumentRepository::EnsureTable(QString* error) const
     }
     query.finish();
 
-    // Совместимость с базами, где таблица осталась от прежней реализации с версиями.
+    // Совместимость с базами старых версий.
     const QString add_updated_at = QStringLiteral(
         "ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS "
         "updated_at timestamptz NOT NULL DEFAULT now()");
     if (!query.exec(add_updated_at)) {
+        return SetError(error, query.lastError().text());
+    }
+    query.finish();
+
+    // Отметки исходного локального файла для фоновой синхронизации
+    // без пересчёта хешей неизменённых DOCX.
+    const QString add_source_mtime = QStringLiteral(
+        "ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS source_mtime timestamp");
+    if (!query.exec(add_source_mtime)) {
+        return SetError(error, query.lastError().text());
+    }
+    query.finish();
+
+    const QString add_source_size = QStringLiteral(
+        "ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS source_size bigint");
+    if (!query.exec(add_source_size)) {
         return SetError(error, query.lastError().text());
     }
     query.finish();
@@ -153,7 +145,6 @@ bool CaseDocumentRepository::EnsureTable(QString* error) const
     }
     query.finish();
 
-    // ON CONFLICT (case_id, kind) требует уникальности именно по этой паре.
     const QString create_unique = QStringLiteral(
         "CREATE UNIQUE INDEX IF NOT EXISTS case_documents_current_uq "
         "ON case_documents(case_id, kind)");
@@ -169,6 +160,8 @@ bool CaseDocumentRepository::EnsureTable(QString* error) const
 bool CaseDocumentRepository::SaveFile(int case_id,
                                       const QString& kind,
                                       const QString& file_path,
+                                      const QDateTime& source_mtime,
+                                      qint64 source_size,
                                       QString* error)
 {
     const QFileInfo info(file_path);
@@ -194,22 +187,29 @@ bool CaseDocumentRepository::SaveFile(int case_id,
         return false;
     }
 
-    // Один UPSERT: не используем явную транзакцию на общем для программы пуле
-    // соединений и не блокируем основную таблицу database.
     QSqlQuery query(db_);
     query.prepare(
-        "INSERT INTO case_documents (case_id, kind, file_name, content, sha256, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, now()) "
+        "INSERT INTO case_documents (case_id, kind, file_name, content, sha256, updated_at, source_mtime, source_size) "
+        "VALUES (?, ?, ?, ?, ?, now(), ?, ?) "
         "ON CONFLICT (case_id, kind) DO UPDATE SET "
         "file_name = EXCLUDED.file_name, "
         "content = EXCLUDED.content, "
         "sha256 = EXCLUDED.sha256, "
-        "updated_at = now()");
+        "updated_at = now(), "
+        "source_mtime = EXCLUDED.source_mtime, "
+        "source_size = EXCLUDED.source_size");
     query.addBindValue(case_id);
     query.addBindValue(kind);
     query.addBindValue(info.fileName());
     query.addBindValue(content);
     query.addBindValue(HashOf(content));
+
+    if (source_mtime.isValid()) {
+        query.addBindValue(source_mtime);
+    } else {
+        query.addBindValue(QVariant(QMetaType(QMetaType::QDateTime)));
+    }
+    query.addBindValue(source_size >= 0 ? QVariant(source_size) : QVariant(QMetaType(QMetaType::LongLong)));
 
     if (!query.exec()) {
         return SetError(error, query.lastError().text());
@@ -226,7 +226,7 @@ std::optional<CaseDocumentRepository::Document> CaseDocumentRepository::Load(
 
     QSqlQuery query(db_);
     query.prepare(
-        "SELECT file_name, content, sha256, updated_at "
+        "SELECT file_name, content, sha256, updated_at, source_mtime, source_size "
         "FROM case_documents WHERE case_id = ? AND kind = ?");
     query.addBindValue(case_id);
     query.addBindValue(kind);
@@ -244,7 +244,71 @@ std::optional<CaseDocumentRepository::Document> CaseDocumentRepository::Load(
     document.content = query.value(1).toByteArray();
     document.sha256 = query.value(2).toString();
     document.updated_at = query.value(3).toDateTime();
+    document.source_mtime = query.value(4).toDateTime();
+    document.source_size = query.value(5).toLongLong();
     return document;
+}
+
+std::vector<CaseDocumentRepository::CaseIndexEntry> CaseDocumentRepository::LoadCaseIndex(
+    QString* error) const
+{
+    std::vector<CaseIndexEntry> result;
+    if (!EnsureConnection(error)) {
+        return result;
+    }
+
+    // Одна загрузка всей базы для сопоставления ФИО+дата — вместо
+    // отдельного запроса на каждый файл в папке.
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT id, patientfio, incomedate FROM database"));
+
+    if (!query.exec()) {
+        SetError(error, query.lastError().text());
+        return result;
+    }
+
+    while (query.next()) {
+        CaseIndexEntry entry;
+        entry.id = query.value(0).toInt();
+        entry.fio = query.value(1).toString().trimmed();
+        // income может быть datetime; берём только дату.
+        entry.income_date = query.value(2).toDate();
+        if (!entry.fio.isEmpty() && entry.income_date.isValid()) {
+            result.push_back(std::move(entry));
+        }
+    }
+    return result;
+}
+
+std::vector<CaseDocumentRepository::DocumentInfo> CaseDocumentRepository::LoadDocumentInfos(
+    const QString& kind, QString* error) const
+{
+    std::vector<DocumentInfo> result;
+    if (!EnsureTable(error)) {
+        return result;
+    }
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT case_id, sha256, source_mtime, source_size "
+        "FROM case_documents WHERE kind = ?"));
+    query.addBindValue(kind);
+
+    if (!query.exec()) {
+        SetError(error, query.lastError().text());
+        return result;
+    }
+
+    while (query.next()) {
+        DocumentInfo info;
+        info.case_id = query.value(0).toInt();
+        info.sha256 = query.value(1).toString();
+        info.source_mtime = query.value(2).toDateTime();
+        info.source_size = query.value(3).toLongLong();
+        result.push_back(info);
+    }
+    return result;
 }
 
 std::vector<CaseDocumentRepository::CaseMatch> CaseDocumentRepository::FindCases(

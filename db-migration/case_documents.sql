@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS case_documents (
     content bytea NOT NULL,
     sha256 text NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now(),
+    source_mtime timestamp,
+    source_size bigint,
     PRIMARY KEY (case_id, kind)
 );
 
@@ -16,6 +18,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS case_documents_current_uq
 -- Совместимость с таблицей от прежней реализации, если она уже была создана.
 ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS
     updated_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS
+    source_mtime timestamp;
+ALTER TABLE case_documents ADD COLUMN IF NOT EXISTS
+    source_size bigint;
 
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.columns

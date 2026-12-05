@@ -9,6 +9,7 @@
 #include "Common/casedocumentrepository.h"
 #include "Common/common.h"
 #include "Common/diariesparser.h"
+#include "Common/documentsync.h"
 #include "GUI/addanaliseswindow.h"
 #include "GUI/localhistoryimportdialog.h"
 #include "GUI/settingswindow.h"
@@ -22,6 +23,7 @@ namespace Ui {
 class DataBase;
 }
 
+class QThread;
 class QTimer;
 
 class DataBase : public QMainWindow
@@ -73,9 +75,9 @@ private slots:
     void on_copy_triggered();
     void OpenSettingsWindow();
     void ImportLocalHistories();
+    void OpenDocxSyncLog();
     void AutosaveTimeout();
-
-    // void on_ParseDiaries_button_clicked();
+    void HandleDocxSyncFinished(DocumentSyncResult result);
 
 private:
     Ui::DataBase *ui;
@@ -123,6 +125,8 @@ private:
     bool is_saved = false;
     bool dates_is_filled = false;
     bool is_changed_from_last_print = false;
+    bool handling_income_date_edit_ = false;
+    QDateTime last_income_date_;
 
     //настройка базы
     void SetSettings();
@@ -131,6 +135,10 @@ private:
     void ScheduleAutosave();
     QTimer* autosave_timer_ = nullptr;
     static constexpr int kAutosaveDelayMs = 60 * 1000;
+
+    // Фоновая синхронизация локальных DOCX-историй с case_documents.
+    void StartDocxSync();
+    QThread* docx_sync_thread_ = nullptr;
 
 };
 

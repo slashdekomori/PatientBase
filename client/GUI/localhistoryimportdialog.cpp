@@ -309,8 +309,9 @@ void LocalHistoryImportDialog::ImportSelected()
         }
 
         QString error;
+        const QFileInfo info(data.file_path);
         if (!documents_->SaveFile(data.case_id, QStringLiteral("ALL_HYSTORY"),
-                                  data.file_path, &error)) {
+                                  data.file_path, info.lastModified(), info.size(), &error)) {
             data.status = RowStatus::Failed;
             data.detail = error;
             ++failed;
@@ -318,16 +319,7 @@ void LocalHistoryImportDialog::ImportSelected()
             continue;
         }
 
-        const QString renamed = CaseDocumentRepository::StatusSuffixPath(
-            data.file_path, QStringLiteral("загружено в БД"), QDateTime::currentDateTime());
-        if (renamed != data.file_path) {
-            if (QFile::rename(data.file_path, renamed)) {
-                data.file_path = renamed;
-            } else {
-                data.detail = QStringLiteral("в базу сохранено, но переименовать файл не удалось");
-            }
-        }
-
+        // Не переименовываем файл: стабильный путь нужен фоновой синхронизации.
         data.status = RowStatus::Imported;
         ++imported;
         RefreshRow(row);
