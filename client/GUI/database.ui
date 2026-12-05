@@ -9768,7 +9768,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
   </action>
   <action name="open_sync_log_action">
    <property name="text">
-    <string>?????? ????????????? DOCX</string>
+    <string>Журнал синхронизации DOCX</string>
    </property>
   </action>
  </widget>
