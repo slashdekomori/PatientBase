@@ -31,11 +31,16 @@ def ParseObhodSZaveduyushim(data, template=None):
     days = common.days_to_outcome(data)
     is_early_refusal = data.get("OtkazOtGospitalizacii") and 0 <= days <= 1
     if is_early_refusal:
-        # AllExaminationsToCurrentDay и AllConsultationsToCurrentDay уже заполнены
-        # выписным эпикризом, т.к. print_hystory рендерит документы в обратном порядке.
-        # Выполненные вмешательства восстанавливаем здесь, чтобы отдельная печать
-        # обхода тоже показывала их, а не текст отказа.
+        # При раннем отказе (день поступления / следующий день) используем ту же
+        # границу round_examination + 1 день, чтобы включить записи даты
+        # поступления/обхода. Назначения/рекомендации при отказе остаются "нет".
+        common.parse_all_obsledovaniya_vstacionare_to_current_day(
+            data, round_examination + timedelta(days=1)
+        )
         common.parse_all_medical_inveroments_to_current_day(
+            data, round_examination + timedelta(days=1)
+        )
+        common.parse_all_consultations_to_current_day(
             data, round_examination + timedelta(days=1)
         )
         data["RecomendationsExaminationSec"] = "нет"

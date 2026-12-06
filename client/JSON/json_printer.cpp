@@ -343,6 +343,13 @@ void JSONPrinter::ParseAllTreatmentInStacionare(widgets_data& data, JSON::Builde
     if (data["MedicinesText"].empty()) {
         data["MedicinesText"] = "Лекарственные препараты: нет";
     }
+    {
+        auto& medicines_text = data["MedicinesText"];
+        while (!medicines_text.empty() &&
+               (medicines_text.back() == '\n' || medicines_text.back() == '\r')) {
+            medicines_text.pop_back();
+        }
+    }
     if (IsNeedToParseDiariesEveryDay()) {
         builder.Key("Diaries_every_day").Value(true);
     } else {
