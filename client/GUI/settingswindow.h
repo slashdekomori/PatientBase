@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QHash>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QString>
 #include <QStringList>
 
@@ -41,6 +42,9 @@ private slots:
     void RemoveConsultation();
     void AddManipulation();
     void RemoveManipulation();
+    void AddLocalStatusRuleTemplate();
+    void ValidateLocalStatusRulesJson();
+    void FormatLocalStatusRulesJson();
 
 private:
     void ConnectAll();
@@ -55,6 +59,9 @@ private:
     QJsonObject CollectDictionary(const QString& key, QTableWidget* table, QString* error) const;
     bool CollectSettings(QJsonObject* data, QString* error) const;
     void SetStatus(const QString& message, bool is_error = false);
+    void BuildLocalStatusRulesEditor();
+    bool ParseLocalStatusRulesJson(QString* error, QJsonArray* rules) const;
+    QJsonObject MakeLocalStatusRuleTemplate() const;
 
     Ui::SettingsWindow* ui;
     DepartmentInfoStorage storage_;

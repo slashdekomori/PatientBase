@@ -22,11 +22,25 @@ import ParseVaccinationDocs
 
 def load_info_about_department(data):
     department_info_path = Path("Sources_files") / "DepartmentInfo.json"
+    if not department_info_path.is_file():
+        return
     with open(department_info_path, "r", encoding="utf-8") as file:
         department_info = json.load(file)
-        data["DoctorName"] = department_info["лечащий врач"] + " " + data["DoctorName"]
-        data["HeadOfDepartment"] = department_info["заведующий отделения"]
-        data["DepartmentName"] = department_info["отделение"]
+    # Backward compatible: settings may miss some keys.
+    doctor_prefix = department_info.get("лечащий врач", "")
+    head = department_info.get("заведующий отделения", "")
+    department = department_info.get("отделение", "")
+    doctor_name = str(data.get("DoctorName", "") or "")
+    if doctor_prefix:
+        data["DoctorName"] = (str(doctor_prefix) + " " + doctor_name).strip()
+    if head:
+        data["HeadOfDepartment"] = head
+    if department:
+        data["DepartmentName"] = department
+    # Optional diary local-status rules (new feature). Missing key => old behavior.
+    rules = department_info.get("local_status_rules")
+    if isinstance(rules, list):
+        data["LocalStatusRules"] = rules
 
 
 def show_error(error):

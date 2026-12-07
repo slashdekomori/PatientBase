@@ -7,6 +7,232 @@ from docxtpl import DocxTemplate
 import common
 import Constants
 
+def _ls_norm(value):
+    if value is None:
+        return ""
+    return str(value).strip().lower()
+
+
+def _ls_text(data, keys):
+    parts = []
+    for key in keys:
+        value = data.get(key, "")
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            value = " ".join(str(v) for v in value)
+        text = str(value).strip()
+        if text:
+            parts.append(text)
+    return "\n".join(parts).lower()
+
+
+def _ls_match_any(haystack, needles):
+    if not needles:
+        return True
+    if not haystack:
+        return False
+    for needle in needles:
+        n = _ls_norm(needle)
+        if n and n in haystack:
+            return True
+    return False
+
+
+def _ls_match_all_groups(groups):
+    # groups: list of (haystack, needles). Empty needles => ignored.
+    for haystack, needles in groups:
+        if needles and not _ls_match_any(haystack, needles):
+            return False
+    return True
+
+
+def _ls_as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(v) for v in value if str(v).strip()]
+    if isinstance(value, str):
+        parts = re.split(r"[;,]", value)
+        return [p.strip() for p in parts if p.strip()]
+    return [str(value)]
+
+
+def _ls_pick_day_value(day_map, index, max_index=None):
+    if not isinstance(day_map, dict):
+        return None
+
+    # day1 = first diary (index 0). Also accept day0 and numeric keys.
+    candidates = [
+        f"day{index + 1}",
+        f"day_{index + 1}",
+        f"day{index}",
+        f"day_{index}",
+        str(index + 1),
+        str(index),
+    ]
+    for key in candidates:
+        if key in day_map and day_map.get(key) not in (None, ""):
+            value = day_map.get(key)
+            if isinstance(value, str) and not value.strip():
+                continue
+            return value
+
+    # lastday: concluding complaints/local status for the last diary in series.
+    is_last = max_index is not None and index == max_index
+    if is_last:
+        for key in ("lastday", "last_day", "last", "day_last", "последний_день", "последний"):
+            if key in day_map and day_map.get(key) not in (None, ""):
+                value = day_map.get(key)
+                if isinstance(value, str) and not value.strip():
+                    continue
+                return value
+
+    for key in ("default", "any", "любой", "по_умолчанию"):
+        if key in day_map and day_map.get(key) not in (None, ""):
+            value = day_map.get(key)
+            if isinstance(value, str) and not value.strip():
+                continue
+            return value
+    return None
+
+
+def _ls_normalize_rule_value(value):
+    """Normalize a rule day value to {complaints, local_status} or None.
+
+    Backward compatible:
+    - string => local_status only
+    - object => complaints/local_status (with aliases)
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        return {"complaints": "", "local_status": text}
+
+    if not isinstance(value, dict):
+        return None
+
+    complaints = ""
+    for key in ("complaints", "complaint", "jalobi", "жалобы", "жалоба"):
+        raw = value.get(key)
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if text:
+            complaints = text
+            break
+
+    local_status = ""
+    for key in ("local_status", "status", "local", "локальный_статус", "локальный статус"):
+        raw = value.get(key)
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if text:
+            local_status = text
+            break
+
+    # Allow a generic "text"/"value" as local status for convenience.
+    if not local_status and not complaints:
+        for key in ("text", "value", "текст", "значение"):
+            raw = value.get(key)
+            if raw is None:
+                continue
+            text = str(raw).strip()
+            if text:
+                local_status = text
+                break
+
+    if not complaints and not local_status:
+        return None
+    return {"complaints": complaints, "local_status": local_status}
+
+
+def apply_local_status_rule(data, diary_kind, index, max_index=None):
+    """Return dict {complaints, local_status} from DepartmentInfo.json rules or None.
+
+    Backward compatible: missing/invalid local_status_rules => None (old logic).
+
+    Matching logic:
+    - first pass: doctor-specific rules (doctor_contains matches current doctor)
+      * doctor-only rule (no clinical keywords) is ignored
+      * all filled clinical keyword groups must match
+    - second pass: general rules (no doctor condition)
+      * all filled clinical keyword groups must match
+    - complaints are NOT conditions; they can be substituted by the matched rule.
+    """
+    rules = data.get("LocalStatusRules")
+    if not isinstance(rules, list) or not rules:
+        return None
+
+    doctor = _ls_text(data, ["DoctorName", "doctor", "Врач", "Doctor"])
+    diagnosis_code = _ls_text(data, ["MKBText", "DiagnosisCode", "MkbCode", "KodDiagnoza", "DsMkb"])
+    diagnosis_text = _ls_text(data, ["BaseDisease", "DiagnosisText", "MKBText", "Diagnoz", "Diagnosis", "DsText", "SoputstvuyushieZabolevaniya", "DiagnosisCode", "MkbCode", "KodDiagnoza", "DsMkb"])
+    operation_text = _ls_text(data, ["OperationName", "OperationProtocol", "OperationName2", "OperationProtocol2", "OperationName3", "OperationProtocol3"])
+    local_status = _ls_text(data, ["LocalStatusRound", "LocalStatusAtExamination", "CurrentLocalStatus", "LocalStatus"])
+    diagnosis_any = (diagnosis_text + "\n" + diagnosis_code).strip()
+
+    for doctor_specific_pass in (True, False):
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            if rule.get("enabled") is False:
+                continue
+
+            doctor_needles = _ls_as_list(rule.get("doctor_contains") or rule.get("doctor") or rule.get("врач_содержит"))
+            has_doctor_condition = bool(doctor_needles)
+            doctor_matches = has_doctor_condition and _ls_match_any(doctor, doctor_needles)
+
+            if doctor_specific_pass:
+                if not doctor_matches:
+                    continue
+            else:
+                if has_doctor_condition:
+                    continue
+
+            diag_code_needles = _ls_as_list(rule.get("diagnosis_code_contains") or rule.get("mkb_contains") or rule.get("код_диагноза_содержит"))
+            diag_text_needles = _ls_as_list(rule.get("diagnosis_text_contains") or rule.get("diagnosis_contains") or rule.get("диагноз_содержит"))
+            op_needles = _ls_as_list(rule.get("operation_text_contains") or rule.get("operation_contains") or rule.get("операция_содержит"))
+            local_needles = _ls_as_list(rule.get("local_status_contains") or rule.get("local_status_text_contains") or rule.get("локальный_статус_содержит"))
+
+            clinical_groups = [
+                (diagnosis_code, diag_code_needles),
+                # diagnosis_text_contains also matches MKB/code fields (one field is enough).
+                (diagnosis_any, diag_text_needles),
+                (operation_text, op_needles),
+                (local_status, local_needles),
+            ]
+            has_clinical_conditions = any(bool(needles) for _, needles in clinical_groups)
+
+            # Doctor-only template (no clinical keywords) must not auto-apply to all diaries.
+            if doctor_specific_pass and not has_clinical_conditions:
+                continue
+            # Avoid accidental empty catch-all general rule.
+            if (not doctor_specific_pass) and not has_clinical_conditions:
+                continue
+
+            if not _ls_match_all_groups(clinical_groups):
+                continue
+
+            if diary_kind == "postoperative":
+                day_map = rule.get("postoperative") or rule.get("after_operation") or rule.get("послеоперационный")
+            else:
+                day_map = rule.get("conservative") or rule.get("консервативный")
+            if day_map is None:
+                day_map = rule.get("days") or rule.get("дни")
+
+            value = _ls_pick_day_value(day_map, index, max_index)
+            normalized = _ls_normalize_rule_value(value)
+            if normalized is None:
+                continue
+            return normalized
+
+    return None
+
+
 
 NEGATION_BEFORE_KEYWORD = re.compile(r"(?:без|не)(?:\s|-)?$", re.IGNORECASE)
 
@@ -184,6 +410,28 @@ def parse_jalobi_for_conservative_diaries(data):
         data["JalobiForDiaries"] = jalobi
 
     return data["JalobiForDiaries"]
+
+
+def apply_local_status_rule_to_diary(data, diary_kind, index, max_diary_index):
+    """Apply rule-driven complaints/local status for the current diary.
+
+    Returns True if a rule matched and was applied (fully or partially).
+    """
+    rule = apply_local_status_rule(data, diary_kind, index, max_diary_index)
+    if not rule:
+        return False
+
+    applied = False
+    complaints = (rule.get("complaints") or "").strip()
+    local_status = (rule.get("local_status") or "").strip()
+
+    if complaints:
+        data["CurrentJalobi"] = complaints
+        applied = True
+    if local_status:
+        data["CurrentLocalStatus"] = local_status
+        applied = True
+    return applied
 
 
 def parse_current_jalobi_for_conservative_diary(data, index, max_diary_index):
@@ -680,8 +928,14 @@ def parse_manipulation_to_current_day(data, date, index):
 
 
 def parse_vipisnoy_text(data, current_diary_date):
-    if current_diary_date.date() == common.parse_outcome_date(data).date():
-        if data["OtkazOtGospitalizacii"]:
+    outcome_date = None
+    try:
+        outcome_date = common.parse_outcome_date(data)
+    except Exception:
+        outcome_date = None
+
+    if outcome_date and current_diary_date.date() == outcome_date.date():
+        if data.get("OtkazOtGospitalizacii"):
             data["IsLastDay"] = (
                 "Пациент выписывается на амбулаторное лечение в поликлинику по м\ж в связи с отказом от дальнейшего стационарного лечения. Рекомендации даны."
             )
@@ -690,22 +944,20 @@ def parse_vipisnoy_text(data, current_diary_date):
                 "Учитывая данные осмотра, динамики, клинической картины, анамнеза, инструментальных исследований показаний для дальнейшего стационарного лечения нет. Пациент выписывается на амбулаторное лечение в поликлинику по м\ж. Рекомендации даны."
             )
 
-        list_netrudosposobnosti_text = data["ListNetrudosposobnosti"]
+        list_netrudosposobnosti_text = str(data.get("ListNetrudosposobnosti", "") or "")
 
         if (
             "ЛН" in list_netrudosposobnosti_text
             or "№" in list_netrudosposobnosti_text
             or "выдан" in list_netrudosposobnosti_text
         ):
-            data["IsLastDay"] += (
-                data["IsLastDay"] + "\nЛН: " + list_netrudosposobnosti_text
-            )
+            data["IsLastDay"] = data["IsLastDay"] + "\nЛН: " + list_netrudosposobnosti_text
 
         data["IsRoundExamination"] = ""
         data["IsOperationDate"] = ""
 
         data["CurrentDiaryDate_rus"] = (
-            common.parse_outcome_date(data) - timedelta(minutes=30)
+            outcome_date - timedelta(minutes=30)
         ).strftime("%d.%m.%Y %H:%M")
         # т.к. идет парсинг последнего дневника берем большой индекс, например 999, и меняем дату для парсинга обследований, чтобы все подтянулось
         index = 999
@@ -717,15 +969,16 @@ def parse_vipisnoy_text(data, current_diary_date):
 
 
 def is_last_diary(data, is_last, new_diary, previous_diary_path, current_diary_date):
+    # is_last[0] means "first rendered diary in this chain" (no previous subdoc yet).
     if is_last[0] == True:
         is_last[0] = False
-        parse_vipisnoy_text(data, current_diary_date)
         data["NextPage"] = str("\f{{p NextDiary}}")
         data["NextDiary"] = ""
     else:
         sd = new_diary.new_subdoc(previous_diary_path)
         data["NextDiary"] = sd
-        data["IsLastDay"] = ""
+    # Выписной блок/время/ЛН привязываем к фактической дате выписки.
+    parse_vipisnoy_text(data, current_diary_date)
 
 
 def common_functions_for_parsing_diaries(
@@ -757,9 +1010,20 @@ def parse_conservative_diary(data, current_diaty_date, index, max_diary_index):
     common_functions_for_parsing_diaries(
         data, index, current_diaty_date, max_diary_index
     )
-    parse_current_jalobi_for_conservative_diary(data, index, max_diary_index)
-    parse_current_local_status_for_conservative_diary(data, index)
+    rule = apply_local_status_rule(data, "conservative", index, max_diary_index)
+    if rule and (rule.get("complaints") or "").strip():
+        data["CurrentJalobi"] = (rule.get("complaints") or "").strip()
+    else:
+        parse_current_jalobi_for_conservative_diary(data, index, max_diary_index)
+
+    if rule and (rule.get("local_status") or "").strip():
+        data["CurrentLocalStatus"] = (rule.get("local_status") or "").strip()
+    else:
+        parse_current_local_status_for_conservative_diary(data, index)
+
     parse_current_date_for_conservative_diary(data, current_diaty_date)
+    # Выписной блок/время/ЛН привязываем к фактической дате выписки (работает и в documents[] пути).
+    parse_vipisnoy_text(data, current_diaty_date)
 
 
 def parse_postoperation_diary(data, current_diaty_date, index, max_diary_index):
@@ -768,9 +1032,20 @@ def parse_postoperation_diary(data, current_diaty_date, index, max_diary_index):
     common_functions_for_parsing_diaries(
         data, index, current_diaty_date, max_diary_index
     )
-    parse_current_jalobi_for_postoperative_diaries(data, index, max_diary_index)
-    parse_current_local_status_for_postoperation_diary(data, current_diaty_date, index)
+    rule = apply_local_status_rule(data, "postoperative", index, max_diary_index)
+    if rule and (rule.get("complaints") or "").strip():
+        data["CurrentJalobi"] = (rule.get("complaints") or "").strip()
+    else:
+        parse_current_jalobi_for_postoperative_diaries(data, index, max_diary_index)
+
+    if rule and (rule.get("local_status") or "").strip():
+        data["CurrentLocalStatus"] = (rule.get("local_status") or "").strip()
+    else:
+        parse_current_local_status_for_postoperation_diary(data, current_diaty_date, index)
+
     parse_current_date_for_postoperation_diary(data, current_diaty_date, index)
+    # Выписной блок/время/ЛН привязываем к фактической дате выписки (работает и в documents[] пути).
+    parse_vipisnoy_text(data, current_diaty_date)
 
 
 # не стал объединять функции т.к. немного разная логика работы для консервативных и послеоперативных дневников.

@@ -12,6 +12,8 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTableWidgetItem>
+#include <QJsonParseError>
+#include <QPlainTextEdit>
 
 SettingsWindow::SettingsWindow(QWidget* parent)
     : QDialog(parent)
@@ -53,6 +55,10 @@ void SettingsWindow::ConnectAll()
     connect(ui->AddManipulationButton, &QPushButton::clicked, this, &SettingsWindow::AddManipulation);
     connect(ui->RemoveManipulationButton, &QPushButton::clicked, this, &SettingsWindow::RemoveManipulation);
 
+    connect(ui->AddLocalStatusRuleTemplateButton, &QPushButton::clicked, this, &SettingsWindow::AddLocalStatusRuleTemplate);
+    connect(ui->FormatLocalStatusRulesButton, &QPushButton::clicked, this, &SettingsWindow::FormatLocalStatusRulesJson);
+    connect(ui->ValidateLocalStatusRulesButton, &QPushButton::clicked, this, &SettingsWindow::ValidateLocalStatusRulesJson);
+
     for (QTableWidget* table : {ui->medicineTable, ui->examinationTable,
                                 ui->consultationTable, ui->manipulationTable}) {
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -79,9 +85,10 @@ bool SettingsWindow::LoadSettings(QString* error)
     BuildDictionaryTable(DepartmentInfoStorage::ExaminationsKey(), ui->examinationTable);
     BuildDictionaryTable(DepartmentInfoStorage::ConsultationsKey(), ui->consultationTable);
     BuildDictionaryTable(DepartmentInfoStorage::ManipulationsKey(), ui->manipulationTable);
+    BuildLocalStatusRulesEditor();
 
     loaded_ = true;
-    SetStatus(QString("Файл настроек загружен: %1").arg(DepartmentInfoStorage::DefaultFilePath()));
+    SetStatus(QString::fromUtf8(u8"\u0424\u0430\u0439\u043B \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D: %1").arg(DepartmentInfoStorage::DefaultFilePath()));
     return true;
 }
 
@@ -117,8 +124,21 @@ void SettingsWindow::BuildListEditors()
 {
     QStringList keys = DepartmentInfoStorage::KnownArrayKeys();
     for (const QString& key : source_data_.keys()) {
+        if (key == QStringLiteral("local_status_rules")) {
+            continue; // handled by dedicated JSON editor (array of rule objects)
+        }
         if (!keys.contains(key) && source_data_.value(key).isArray()) {
-            keys.append(key);
+            const QJsonArray arr = source_data_.value(key).toArray();
+            bool all_strings = true;
+            for (const QJsonValue& v : arr) {
+                if (!v.isString()) {
+                    all_strings = false;
+                    break;
+                }
+            }
+            if (all_strings) {
+                keys.append(key);
+            }
         }
     }
 
@@ -332,6 +352,232 @@ void SettingsWindow::RemoveManipulation()
     RemoveDictionaryItem(ui->manipulationTable);
 }
 
+
+
+void SettingsWindow::BuildLocalStatusRulesEditor()
+{
+    const QJsonValue rules_value = source_data_.value(QStringLiteral("local_status_rules"));
+    if (!rules_value.isArray() && !rules_value.isObject()) {
+        ui->localStatusRulesEdit->clear();
+        return;
+    }
+
+    QJsonArray rules;
+    if (rules_value.isArray()) {
+        rules = rules_value.toArray();
+    } else {
+        rules.append(rules_value.toObject());
+    }
+    ui->localStatusRulesEdit->setPlainText(
+        QString::fromUtf8(QJsonDocument(rules).toJson(QJsonDocument::Indented)));
+}
+
+QJsonObject SettingsWindow::MakeLocalStatusRuleTemplate() const
+{
+    QJsonObject rule;
+    rule.insert(QStringLiteral("name"), QStringLiteral("Шаблон: диагноз/врач"));
+    rule.insert(QStringLiteral("enabled"), true);
+
+    QJsonArray doctor;
+    doctor.append(QStringLiteral("Иванов"));
+    rule.insert(QStringLiteral("doctor_contains"), doctor);
+
+    QJsonArray diagnosis;
+    diagnosis.append(QStringLiteral("аденоид"));
+    // Можно указать несколько слов: ["аденоид", "аденоидит"]
+    rule.insert(QStringLiteral("diagnosis_text_contains"), diagnosis);
+
+    // При необходимости добавить:
+    // "diagnosis_code_contains": ["J35.2"], "operation_text_contains": ["аденотом"], "local_status_contains": ["отек"]
+
+    QJsonObject conservative;
+    QJsonObject cons_day1;
+    cons_day1.insert(QStringLiteral("complaints"), QStringLiteral("Жалобы на ..."));
+    cons_day1.insert(QStringLiteral("local_status"), QStringLiteral("Локальный статус (консервативный, день 1)..."));
+    conservative.insert(QStringLiteral("day1"), cons_day1);
+
+    QJsonObject cons_default;
+    cons_default.insert(QStringLiteral("complaints"), QStringLiteral("Жалобы в динамике ..."));
+    cons_default.insert(QStringLiteral("local_status"), QStringLiteral("Локальный статус в динамике ..."));
+    conservative.insert(QStringLiteral("default"), cons_default);
+
+    QJsonObject cons_last;
+    cons_last.insert(QStringLiteral("complaints"), QStringLiteral("Заключительные жалобы ..."));
+    cons_last.insert(QStringLiteral("local_status"), QStringLiteral("Локальный статус перед выпиской ..."));
+    conservative.insert(QStringLiteral("lastday"), cons_last);
+    rule.insert(QStringLiteral("conservative"), conservative);
+
+    QJsonObject postoperative;
+    QJsonObject post_day1;
+    post_day1.insert(QStringLiteral("complaints"), QStringLiteral("Жалобы после операции ..."));
+    post_day1.insert(QStringLiteral("local_status"), QStringLiteral("Локальный статус после операции (день 1)..."));
+    postoperative.insert(QStringLiteral("day1"), post_day1);
+
+    QJsonObject post_default;
+    post_default.insert(QStringLiteral("complaints"), QStringLiteral("Жалобы в послеоперационной динамике ..."));
+    post_default.insert(QStringLiteral("local_status"), QStringLiteral("Локальный статус в послеоперационной динамике ..."));
+    postoperative.insert(QStringLiteral("default"), post_default);
+
+    QJsonObject post_last;
+    post_last.insert(QStringLiteral("complaints"), QStringLiteral("Заключительные жалобы после операции ..."));
+    post_last.insert(QStringLiteral("local_status"), QStringLiteral("Локальный статус перед выпиской ..."));
+    postoperative.insert(QStringLiteral("lastday"), post_last);
+    rule.insert(QStringLiteral("postoperative"), postoperative);
+
+    return rule;
+}
+
+void SettingsWindow::AddLocalStatusRuleTemplate()
+{
+    QJsonArray rules;
+    QString error;
+    const QString text = ui->localStatusRulesEdit->toPlainText().trimmed();
+    if (!text.isEmpty()) {
+        if (!ParseLocalStatusRulesJson(&error, &rules)) {
+            SetStatus(QStringLiteral("Нельзя добавить шаблон: %1").arg(error), true);
+            QMessageBox::warning(this, QStringLiteral("Правила локального статуса"), error);
+            return;
+        }
+    }
+    rules.append(MakeLocalStatusRuleTemplate());
+    ui->localStatusRulesEdit->setPlainText(
+        QString::fromUtf8(QJsonDocument(rules).toJson(QJsonDocument::Indented)));
+    SetStatus(QStringLiteral("Шаблон правила добавлен. Заполните условия и тексты дней."));
+}
+
+void SettingsWindow::ValidateLocalStatusRulesJson()
+{
+    QJsonArray rules;
+    QString error;
+    if (!ParseLocalStatusRulesJson(&error, &rules)) {
+        SetStatus(error, true);
+        QMessageBox::warning(this, QStringLiteral("Правила локального статуса"), error);
+        return;
+    }
+    SetStatus(QStringLiteral("JSON правил локального статуса корректен. Правил: %1").arg(rules.size()));
+}
+
+void SettingsWindow::FormatLocalStatusRulesJson()
+{
+    QJsonArray rules;
+    QString error;
+    if (!ParseLocalStatusRulesJson(&error, &rules)) {
+        SetStatus(error, true);
+        QMessageBox::warning(this, QStringLiteral("Правила локального статуса"), error);
+        return;
+    }
+    if (rules.isEmpty() && ui->localStatusRulesEdit->toPlainText().trimmed().isEmpty()) {
+        SetStatus(QStringLiteral("Поле правил пустое — будет использована старая логика."));
+        return;
+    }
+    ui->localStatusRulesEdit->setPlainText(
+        QString::fromUtf8(QJsonDocument(rules).toJson(QJsonDocument::Indented)));
+    SetStatus(QStringLiteral("JSON правил отформатирован."));
+}
+
+bool SettingsWindow::ParseLocalStatusRulesJson(QString* error, QJsonArray* rules) const
+{
+    const QString text = ui->localStatusRulesEdit->toPlainText().trimmed();
+    if (text.isEmpty()) {
+        if (rules) {
+            *rules = QJsonArray();
+        }
+        return true;
+    }
+
+    QJsonParseError parse_error;
+    const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &parse_error);
+    if (parse_error.error != QJsonParseError::NoError) {
+        if (error) {
+            *error = QStringLiteral("Ошибка JSON в правилах локального статуса: %1").arg(parse_error.errorString());
+        }
+        return false;
+    }
+
+    QJsonArray parsed;
+    if (doc.isArray()) {
+        parsed = doc.array();
+    } else if (doc.isObject()) {
+        parsed.append(doc.object());
+    } else {
+        if (error) {
+            *error = QStringLiteral("Правила локального статуса должны быть JSON-массивом правил (или одним объектом правила).");
+        }
+        return false;
+    }
+
+    for (int i = 0; i < parsed.size(); ++i) {
+        if (!parsed.at(i).isObject()) {
+            if (error) {
+                *error = QStringLiteral("Правило #%1 должно быть JSON-объектом.").arg(i + 1);
+            }
+            return false;
+        }
+        const QJsonObject obj = parsed.at(i).toObject();
+
+        auto checkStringOrArray = [&](const QString& key) -> bool {
+            if (!obj.contains(key)) return true;
+            const QJsonValue v = obj.value(key);
+            if (v.isString()) return true;
+            if (!v.isArray()) return false;
+            for (const QJsonValue& it : v.toArray()) {
+                if (!it.isString()) return false;
+            }
+            return true;
+        };
+
+        const QStringList condKeys = {
+            QStringLiteral("doctor_contains"), QStringLiteral("doctor"), QStringLiteral("врач_содержит"),
+            QStringLiteral("diagnosis_code_contains"), QStringLiteral("mkb_contains"), QStringLiteral("код_диагноза_содержит"),
+            QStringLiteral("diagnosis_text_contains"), QStringLiteral("diagnosis_contains"), QStringLiteral("диагноз_содержит"),
+            QStringLiteral("operation_text_contains"), QStringLiteral("operation_contains"), QStringLiteral("операция_содержит"),
+            QStringLiteral("local_status_contains"), QStringLiteral("local_status_text_contains"), QStringLiteral("локальный_статус_содержит")
+        };
+        for (const QString& key : condKeys) {
+            if (!checkStringOrArray(key)) {
+                if (error) {
+                    *error = QStringLiteral("Правило #%1: поле \"%2\" должно быть строкой или массивом строк.").arg(i + 1).arg(key);
+                }
+                return false;
+            }
+        }
+
+        auto checkDayMap = [&](const QString& key) -> bool {
+            if (!obj.contains(key)) return true;
+            const QJsonValue v = obj.value(key);
+            if (!v.isObject()) return false;
+            const QJsonObject m = v.toObject();
+            for (const QString& mk : m.keys()) {
+                const QJsonValue mv = m.value(mk);
+                if (mv.isString()) continue;
+                if (!mv.isObject()) return false;
+                const QJsonObject mo = mv.toObject();
+                for (const QString& k : mo.keys()) {
+                    if (!mo.value(k).isString()) return false;
+                }
+            }
+            return true;
+        };
+
+        const QStringList mapKeys = {
+            QStringLiteral("conservative"), QStringLiteral("postoperative"), QStringLiteral("after_operation"),
+            QStringLiteral("days"), QStringLiteral("консервативный"), QStringLiteral("послеоперационный"), QStringLiteral("дни")
+        };
+        for (const QString& key : mapKeys) {
+            if (!checkDayMap(key)) {
+                if (error) {
+                    *error = QStringLiteral("Правило #%1: поле \"%2\" должно быть объектом вида {\"day1\": \"...\"} или {\"day1\": {\"complaints\":\"...\",\"local_status\":\"...\"}}.").arg(i + 1).arg(key);
+                }
+                return false;
+            }
+        }
+    }
+
+    if (rules) {
+        *rules = parsed;
+    }
+    return true;
+}
 QJsonObject SettingsWindow::CollectDictionary(const QString& key, QTableWidget* table, QString* error) const
 {
     QJsonObject result;
@@ -370,6 +616,21 @@ bool SettingsWindow::CollectSettings(QJsonObject* data, QString* error) const
         if (it.value()) {
             result.insert(it.key(), it.value()->text().trimmed());
         }
+    }
+
+    QJsonArray local_status_rules;
+    QString rules_error;
+    if (!ParseLocalStatusRulesJson(&rules_error, &local_status_rules)) {
+        if (error) {
+            *error = rules_error;
+        }
+        return false;
+    }
+    if (local_status_rules.isEmpty()) {
+        // Backward compatible: no new key when user didn't configure rules.
+        result.remove(QStringLiteral("local_status_rules"));
+    } else {
+        result.insert(QStringLiteral("local_status_rules"), local_status_rules);
     }
 
     for (auto it = list_values_.constBegin(); it != list_values_.constEnd(); ++it) {

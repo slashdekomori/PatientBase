@@ -311,6 +311,74 @@
        </item>
       </layout>
      </widget>
+     <widget class="QWidget" name="localStatusRulesTab">
+      <attribute name="title">
+       <string>Правила локального статуса</string>
+      </attribute>
+      <layout class="QVBoxLayout" name="localStatusRulesLayout">
+       <item>
+        <widget class="QLabel" name="localStatusRulesHintLabel">
+         <property name="text">
+          <string>JSON-массив правил. Правила проверяются сверху вниз. Сначала ищутся правила под врача (doctor_contains совпал) и с клиническими ключевыми словами (диагноз/код/операция/локальный статус) — применяются только при совпадении ключевых слов. Если не найдено, проверяются общие правила (без врача). Пустое поле/нет правил = старая логика. Значение дня: строка (локальный статус) или объект {&quot;complaints&quot;:&quot;...&quot;,&quot;local_status&quot;:&quot;...&quot;}. Ключи дней: day1, day2, ..., lastday, default.</string>
+         </property>
+         <property name="wordWrap">
+          <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPlainTextEdit" name="localStatusRulesEdit">
+         <property name="minimumSize">
+          <size>
+           <width>0</width>
+           <height>320</height>
+          </size>
+         </property>
+         <property name="placeholderText">
+          <string>[]</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="localStatusRulesButtonsLayout">
+         <item>
+          <widget class="QPushButton" name="AddLocalStatusRuleTemplateButton">
+           <property name="text">
+            <string>Добавить шаблон правила</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="FormatLocalStatusRulesButton">
+           <property name="text">
+            <string>Форматировать JSON</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="ValidateLocalStatusRulesButton">
+           <property name="text">
+            <string>Проверить JSON</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="localStatusRulesButtonsSpacer">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
     </widget>
    </item>
    <item>
