@@ -62,6 +62,17 @@ def _ls_pick_day_value(day_map, index, max_index=None):
     if not isinstance(day_map, dict):
         return None
 
+    # lastday: concluding complaints/local status for the last diary in series.
+    # Must be checked before dayN so it can override a matching day key on the last day.
+    is_last = max_index is not None and index == max_index
+    if is_last:
+        for key in ("lastday", "last_day", "last", "day_last", "последний_день", "последний"):
+            if key in day_map and day_map.get(key) not in (None, ""):
+                value = day_map.get(key)
+                if isinstance(value, str) and not value.strip():
+                    continue
+                return value
+
     # day1 = first diary (index 0). Also accept day0 and numeric keys.
     candidates = [
         f"day{index + 1}",
@@ -77,16 +88,6 @@ def _ls_pick_day_value(day_map, index, max_index=None):
             if isinstance(value, str) and not value.strip():
                 continue
             return value
-
-    # lastday: concluding complaints/local status for the last diary in series.
-    is_last = max_index is not None and index == max_index
-    if is_last:
-        for key in ("lastday", "last_day", "last", "day_last", "последний_день", "последний"):
-            if key in day_map and day_map.get(key) not in (None, ""):
-                value = day_map.get(key)
-                if isinstance(value, str) and not value.strip():
-                    continue
-                return value
 
     for key in ("default", "any", "любой", "по_умолчанию"):
         if key in day_map and day_map.get(key) not in (None, ""):
