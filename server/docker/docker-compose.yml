@@ -1,0 +1,55 @@
+# PatientBase: сервер PostgreSQL в Docker.
+#
+# Все настройки — в .env рядом с этим файлом (см. .env.example и setup.sh).
+# База живет в именованном volume, поэтому контейнер можно пересобирать и
+# перезапускать без потери данных.
+
+name: patientbase
+
+services:
+  db:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: patientbase-postgres:16
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: 256mb
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PB_ADMIN_PASS:?PB_ADMIN_PASS не задан в .env}
+      # POSTGRES_DB не задаем: базы отделений создает db.sh,
+      # в кластере остается только служебная база postgres.
+      # Локаль en_US.UTF-8 обязательна: без нее не работает ILIKE по кириллице.
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=en_US.utf8
+      # Роль, с которой работает клиент PatientBase.
+      PB_DB_USER: ${PB_DB_USER:-pb}
+      PB_DB_PASS: ${PB_DB_PASS:?PB_DB_PASS не задан в .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: ${TZ:-Europe/Moscow}
+
+    ports:
+      # PB_BIND_ADDR=127.0.0.1 — если сервер должен быть виден только локально.
+      - "${PB_BIND_ADDR:-0.0.0.0}:${PB_PORT:-5432}:5432"
+
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+    healthcheck:
+      # Маркер появляется только после первичной настройки, поэтому healthcheck
+      # не срабатывает на временном сервере PostgreSQL во время initdb.
+      test: ["CMD-SHELL", "test -f \"$${PGDATA}/.patientbase-init-done\" && pg_isready -U postgres -q"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pgdata:

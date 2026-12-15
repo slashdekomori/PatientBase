@@ -5,14 +5,29 @@
 `settings.ini` в `database/name` прописано только имя своей базы.
 
 Схема у всех баз одинаковая — `server/schema.sql` (таблица `database`,
-346 столбцов). Она общая для Debian/Ubuntu и РЕД ОС.
+347 столбцов). Она общая для Debian/Ubuntu и РЕД ОС.
+
+## Как ставить сервер
+
+Рекомендуемый способ — Docker: одинаково на любом дистрибутиве, настройка
+сводится к одному файлу `.env`.
+
+```bash
+cd server/docker
+./setup.sh
+```
+
+Подробно: [`docker/README.md`](docker/README.md). Скрипты `debian/` и `redos/`
+остаются для уже работающих установок и машин без Docker; новые серверы на них
+ставить не нужно.
 
 ## С чего начать
 
-- **Debian / Ubuntu** — [`debian/README.md`](debian/README.md).
-- **РЕД ОС 7.3 / 8** — [`redos/README.md`](redos/README.md).
-- **Перенос старых случаев из SQLite** — [`migration/README.md`](migration/README.md).
-- **Бэкапы** — [`backup.sh`](backup.sh), раздел «Бэкапы» ниже.
+- **Docker (рекомендуется)** — [`docker/README.md`](docker/README.md).
+- **Debian / Ubuntu** — [`debian/README.md`](debian/README.md) (legacy).
+- **РЕД ОС 7.3 / 8** — [`redos/README.md`](redos/README.md) (legacy).
+- **Перенос старых случаев из SQLite** — [`../db-migration/README.md`](../db-migration/README.md).
+- **Бэкапы** — раздел «Бэкапы» ниже.
 
 Скрипты рассчитаны на Linux-сервер. IP сервера должен быть доступен всем
 клиентским машинам отделения (локальная сеть или VPN).
@@ -23,27 +38,35 @@
 server/
   README.md              этот файл: общая часть
   schema.sql             схема таблицы database (общая для всех ОС)
-  backup.sh              ежедневный бэкап всех баз
-  debian/                установка сервера на Debian/Ubuntu
+  backup.sh              ежедневный бэкап всех баз (системный PostgreSQL)
+  docker/                сервер в Docker (рекомендуется)
+    docker-compose.yml
+    Dockerfile
+    .env.example
+    setup.sh             первый запуск и обновление
+    db.sh                базы, бэкап, восстановление, пароли
+    initdb/              первичная настройка кластера
+  debian/                установка сервера на Debian/Ubuntu (legacy)
     setup_server.sh
     add_database.sh
     setup.ini
-  redos/                 установка сервера на РЕД ОС
+  redos/                 установка сервера на РЕД ОС (legacy)
     setup_server.sh
     add_database.sh
     setup.ini
-  migration/             перенос данных из старого DataBase.db
-    README.md
-    sqlite_to_csv.py
-    load_cases.sql.example
 ```
 
-Скрипты ищут `schema.sql` рядом с собой или на уровень выше, поэтому на сервер
-удобнее копировать каталог `server/` целиком, а не отдельный файл.
+Для Docker `schema.sql` не копируется руками: он входит в образ при сборке.
+Скрипты `debian/`/`redos/` ищут `schema.sql` рядом с собой или на уровень выше,
+поэтому для них на сервер удобнее копировать каталог `server/` целиком.
+Перенос старых случаев из SQLite — [`db-migration/`](../db-migration/) в корне
+репозитория.
 
 ## Как устроен доступ
 
-`setup_server.sh`:
+В Docker все это делает [`docker/setup.sh`](docker/setup.sh) (подробно —
+[`docker/README.md`](docker/README.md)); ниже — что именно настраивается, в том
+числе в legacy-скриптах `setup_server.sh`:
 
 - ставит PostgreSQL и локаль `en_US.UTF-8` (нужна для поиска `ILIKE` по кириллице);
 - создает пользователя `DB_USER` и базу `DB_NAME` со схемой;
@@ -53,17 +76,18 @@ server/
 - открывает порт 5432 в файрволе, если он включен.
 
 Списка разрешенных сетей нет: пускает с любого адреса, но только по SSL и с
-паролем. **Пароль из `setup.ini` — единственная защита.** Порт 5432 нельзя
-выставлять в интернет, только локальная сеть или VPN.
+паролем. **Пароль — единственная защита.** Порт 5432 нельзя выставлять в
+интернет, только локальная сеть или VPN.
 
 ## Порядок ввода первого отделения
 
-1. Подготовить сервер по README своей ОС. `DB_NAME` — сразу имя отделения
-   (например, `travma`), а не `patientbase`.
-2. Перенести старые случаи по [`migration/README.md`](migration/README.md),
+1. Подготовить сервер: `server/docker/setup.sh` (или README своей ОС для
+   legacy-установки). Имя базы — сразу имя отделения (например, `travma`),
+   а не `patientbase`.
+2. Перенести старые случаи по [`db-migration/README.md`](../db-migration/README.md),
    если они есть.
-3. Собрать и настроить одну клиентскую машину
-   (`BUILD_WINDOWS_RU.md` или `build_linux.sh`), прописать `settings.ini`.
+3. Собрать и настроить одну клиентскую машину (`build_windows.ps1` или
+   `build_redos7.sh` / `build_redos8.sh`), прописать `settings.ini`.
 4. Смоук-тест на этой машине: открыть старый случай → «Сохранить» → создать
    новый случай → поиск по фамилии → печать документа (документ должен
    появиться в `Output/`).
@@ -91,16 +115,19 @@ host=<IP-сервера>
 port=5432
 name=travma
 user=pb
-password=<пароль из setup.ini>
+password=<PB_DB_PASS из .env или пароль из setup.ini>
 ```
 
 `name` — база своего отделения. Список баз на сервере:
 
 ```bash
-# Debian/Ubuntu
+# Docker
+cd server/docker && ./db.sh list
+
+# legacy Debian/Ubuntu
 sudo bash server/debian/add_database.sh --list
 
-# РЕД ОС
+# legacy РЕД ОС
 sudo bash server/redos/add_database.sh --list
 ```
 
@@ -113,18 +140,23 @@ sudo bash server/redos/add_database.sh --list
 уже настроенном сервере:
 
 ```bash
-# Debian/Ubuntu
+# Docker (рекомендуется)
+cd server/docker
+./db.sh add travma
+./db.sh add hirurgia --from travma
+
+# legacy Debian/Ubuntu
 sudo bash server/debian/add_database.sh travma
 sudo bash server/debian/add_database.sh hirurgia --from travma
 
-# РЕД ОС
+# legacy РЕД ОС
 sudo bash server/redos/add_database.sh travma
 sudo bash server/redos/add_database.sh hirurgia --from travma
 ```
 
 - без `--from` создается пустая база со схемой;
 - с `--from` копируется существующая база вместе с данными;
-- `--list` показывает базы и их размер.
+- `./db.sh list` показывает базы и их размер.
 
 Скрипт проверяет число столбцов в таблице `database` и печатает готовый
 блок для `settings.ini` клиента. Правка `pg_hba.conf` и перезапуск PostgreSQL
@@ -135,11 +167,21 @@ sudo bash server/redos/add_database.sh hirurgia --from travma
 Без бэкапов потеря базы необратима. Логический дамп всех баз и ролей:
 
 ```bash
+# Docker (рекомендуется): дампы в server/docker/backups
+cd server/docker && ./db.sh backup
+
+# legacy: дампы в /var/backups/patientbase
 sudo bash server/backup.sh
 ```
 
-Скрипт кладет `pg_dump -Fc` в `/var/backups/patientbase`, хранит 30 дней и
-удаляет старое. Каталог и срок можно переопределить:
+Docker-скрипт кладет `pg_dump -Fc` в `./backups`, хранит 30 дней и удаляет
+старое. Каталог и срок можно переопределить:
+
+```bash
+PB_BACKUP_DIR=/mnt/backup PB_BACKUP_KEEP_DAYS=14 ./db.sh backup
+```
+
+Legacy-скрипт делает то же в `/var/backups/patientbase`:
 
 ```bash
 PB_BACKUP_DIR=/mnt/backup PB_BACKUP_KEEP_DAYS=14 sudo -E bash server/backup.sh
@@ -163,6 +205,10 @@ sudo -u postgres createdb -O pb travma_restore
 sudo -u postgres pg_restore -d travma_restore < /var/backups/patientbase/travma-2026-11-11_023000.dump
 ```
 
+В Docker это делает `./db.sh restore travma travma.dump [--force]`.
+Пошаговый переезд с legacy-сервера (включая `server/redos`) — в
+[`docker/README.md`](docker/README.md), раздел «Восстановление и переезд».
+
 Для версионного PostgreSQL в РЕД ОС `pg_restore` может лежать в
 `/usr/pgsql-<версия>/bin/` — используйте его полный путь.
 
@@ -176,7 +222,11 @@ sudo -u postgres pg_restore -d travma_restore < /var/backups/patientbase/travma-
 отделения:
 
 ```bash
+# legacy
 sudo -u postgres psql -d travma -c "ALTER TABLE database ADD COLUMN ..."
+
+# Docker
+cd server/docker && docker compose exec db psql -U postgres -d travma -c "ALTER TABLE database ADD COLUMN ..."
 ```
 
 После добавления проверьте, что число столбцов совпадает со
@@ -196,7 +246,7 @@ sudo -u postgres psql -d travma -tAc \
 - **Все сохранения падают, в логе `column ... does not exist`** — схема базы
   отстала от `table_columns_and_types` (см. раздел «Обновление схемы»).
 - **Поиск по фамилии не находит случай в другом регистре** — база создана без
-  локали `en_US.UTF-8`; создавать базы только через `setup_server.sh` /
-  `add_database.sh`.
+  локали `en_US.UTF-8`; создавать базы только через `db.sh add` (Docker) или
+  `setup_server.sh` / `add_database.sh` (legacy).
 - **Печать не работает** — `DocParser` должен лежать рядом с программой и
-  запускаться из рабочей папки; подробнее — в `BUILD_WINDOWS_RU.md`.
+  запускаться из рабочей папки; подробнее — в `AGENTS.md`.
