@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Перенос старых случаев из SQLite (DataBase.db) в PostgreSQL одной командой.
 
+Можно перенести одну или несколько старых баз в одну базу PostgreSQL: id
+перенумеровываются так, чтобы не было конфликтов; одинаковые пациенты из разных
+баз остаются отдельными записями.
+
 Не требует psql и pip-пакетов: подключение к PostgreSQL идет по протоколу
 самого PostgreSQL из стандартной библиотеки Python 3 (pgwire.py).
 
 Примеры:
-    python3 migrate.py DataBase.db
-    python3 migrate.py DataBase.db --settings settings.ini
+    python3 migrate.py
+    python3 migrate.py DataBase.db DataBase2.db --settings settings.ini
     python3 migrate.py DataBase.db --host 10.0.0.5 --dbname travma --replace
     python3 migrate.py DataBase.db --department-info DepartmentInfo.json
 
@@ -15,11 +19,12 @@
 name/user/password возьмутся оттуда (пароль-заглушка change-me игнорируется).
 
 Что делает:
-  * проверяет файл SQLite и считает случаи;
+  * проверяет файлы SQLite и считает случаи;
   * подключается к PostgreSQL (SSL, SCRAM/MD5);
   * при необходимости создает таблицы из server/schema.sql (идемпотентно);
-  * заменяет/добавляет случаи в таблицу database;
+  * переносит одну или несколько баз в таблицу database;
   * переводит даты, время, boolean и числа как старый sqlite_to_csv.py;
+  * при конфликте id сдвигает id новой базы после максимального id в целевой;
   * проверяет количество строк и восстанавливает последовательность id;
   * по желанию загружает DepartmentInfo.json в department_info.
 """
@@ -41,6 +46,7 @@ except ImportError:
     sys.exit("Не найден pgwire.py — скопируйте папку db-migration целиком.")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 
 
 class UserError(Exception):
@@ -150,24 +156,40 @@ def read_settings(path):
     return {k: parser.get(section, k, fallback="").strip() for k in keys}
 
 
-def find_sqlite_file(arg):
-    if arg:
-        path = Path(arg).expanduser()
-        if path.is_file():
-            return path
-        raise UserError(f"Файл SQLite не найден: {arg}")
-    for candidate in sorted(Path.cwd().iterdir()):
-        if candidate.is_file() and candidate.name.lower() == "database.db":
-            return candidate
+def db_files_in_dir(directory):
+    return sorted(
+        p
+        for p in directory.iterdir()
+        if p.is_file() and p.suffix.lower() in DB_SUFFIXES
+    )
+
+
+def find_sqlite_files(values):
+    if values:
+        files = []
+        for value in values:
+            path = Path(value).expanduser()
+            if path.is_dir():
+                found = db_files_in_dir(path)
+                if not found:
+                    raise UserError(f"В папке {path} нет файлов *.db")
+                files.extend(found)
+            elif path.is_file():
+                files.append(path)
+            else:
+                raise UserError(f"Файл SQLite не найден: {value}")
+        return files
+
+    candidates = db_files_in_dir(Path.cwd())
+    if candidates:
+        return candidates
     if not sys.stdin.isatty():
         raise UserError("Укажите путь к базе SQLite: python3 migrate.py путь/к/DataBase.db")
-    value = input("Путь к базе SQLite (DataBase.db): ").strip()
+    value = input("Путь к базе SQLite (можно несколько через запятую): ").strip()
     if not value:
         raise UserError("Путь к базе SQLite не указан.")
-    path = Path(value).expanduser()
-    if not path.is_file():
-        raise UserError(f"Файл SQLite не найден: {value}")
-    return path
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    return find_sqlite_files(parts)
 
 
 def ask(prompt, default=None, secret=False, non_interactive=False):
@@ -259,7 +281,7 @@ def find_schema_file(args):
     return None
 
 
-def ensure_schema(conn, args, sqlite_path):
+def ensure_schema(conn, args):
     table_exists = conn.scalar("SELECT to_regclass('public.database') IS NOT NULL") == "t"
     schema_path = None if args.no_schema else find_schema_file(args)
     if schema_path is not None:
@@ -270,8 +292,6 @@ def ensure_schema(conn, args, sqlite_path):
         conn.execute(sql)
         if not table_exists:
             print(f"Создана схема базы из {schema_path}")
-        else:
-            print("Недостающие служебные таблицы проверены по schema.sql")
         return
 
     if not table_exists:
@@ -291,6 +311,13 @@ def target_columns(conn):
     if not rows:
         raise UserError("В базе нет таблицы database.")
     return rows
+
+
+def sync_sequence(conn):
+    conn.execute(
+        "SELECT setval(pg_get_serial_sequence('database', 'id'), "
+        "COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM database"
+    )
 
 
 # ---------- миграция ----------
@@ -315,108 +342,200 @@ def load_sqlite_info(path):
         if not names:
             raise UserError(f"В таблице {table} нет столбцов.")
         total = sqlite_conn.execute(f"SELECT count(*) FROM {qt}").fetchone()[0]
-        return sqlite_conn, table, names, types, total
-    except Exception:
+        return table, names, types, total
+    finally:
         sqlite_conn.close()
-        raise
 
 
-def migrate_cases(sqlite_conn, table, names, types, total, conn, args):
-    target = target_columns(conn)
+def analyze_sources(file_infos, target):
     target_names = [r[0] for r in target]
+    target_set = set(target_names)
+    sources = []
+    for path, table, names, types, total in file_infos:
+        source_by_lower = {}
+        for name in names:
+            source_by_lower.setdefault(name.lower(), name)
 
-    source_by_lower = {}
-    for name in names:
-        source_by_lower.setdefault(name.lower(), name)
+        common = [name for name in target_names if name in source_by_lower]
+        if not common:
+            raise UserError(f"{path.name}: у таблиц database в SQLite и PostgreSQL нет общих столбцов.")
 
-    common = [name for name in target_names if name in source_by_lower]
-    if not common:
-        raise UserError("У таблиц database в SQLite и PostgreSQL нет общих столбцов.")
-    if "id" not in common and any(r[0] == "id" for r in target):
-        print("Примечание: в SQLite нет столбца id — PostgreSQL назначит номера сам.")
-
-    skipped = [name for name in names if name.lower() not in set(target_names)]
-    if skipped:
-        shown = ", ".join(skipped[:10]) + (" ..." if len(skipped) > 10 else "")
-        print(f"Примечание: пропускаю {len(skipped)} столбцов, которых нет в новой базе: {shown}")
-    missing = [r[0] for r in target if r[0] not in set(common)]
-    if missing:
-        print(f"Примечание: {len(missing)} столбцов новой базы отсутствуют в SQLite — останутся пустыми.")
-
-    required = [
-        r[0]
-        for r in target
-        if r[0] in target_names
-        and r[1] == "NO"
-        and r[2] is None
-        and r[3] != "YES"
-        and r[0] not in set(common)
-    ]
-    if required:
-        raise UserError(
-            "В SQLite не хватает обязательных столбцов новой базы: " + ", ".join(required)
-        )
-
-    existing = int(conn.scalar("SELECT count(*) FROM database") or 0)
-    replace = args.replace
-    if existing > 0 and not replace:
-        if not args.yes and sys.stdin.isatty():
-            answer = input(
-                f"В базе уже {existing} случаев. Заменить их данными из SQLite? [y/N]: "
-            ).strip().lower()
-            if answer in ("y", "yes", "д", "да"):
-                replace = True
-            else:
-                raise UserError("Отменено: данные в базе не изменены.")
-        else:
+        required = [
+            r[0]
+            for r in target
+            if r[1] == "NO"
+            and r[2] is None
+            and r[3] != "YES"
+            and r[0] not in set(common)
+        ]
+        if required:
             raise UserError(
-                f"В базе уже {existing} случаев. Запустите с --replace, чтобы заменить их."
+                f"{path.name}: в SQLite не хватает обязательных столбцов новой базы: "
+                + ", ".join(required)
             )
 
-    type_by_lower = {name.lower(): types[i] for i, name in enumerate(names)}
-    source_name = {name.lower(): source_by_lower[name] for name in common}
-    select_cols = ", ".join(quote_sqlite(source_name[name]) for name in common)
-    order_col = source_by_lower.get("id")
-    order_sql = f" ORDER BY {quote_sqlite(order_col)}" if order_col else " ORDER BY rowid"
-    select_sql = f"SELECT {select_cols} FROM {quote_sqlite(table)}{order_sql}"
-    converters = [converter_for(type_by_lower[name]) for name in common]
-    header = ",".join(quote_pg(name) for name in common) + "\n"
-    copy_sql = (
-        f"COPY database ({', '.join(quote_pg(n) for n in common)}) "
-        "FROM STDIN WITH (FORMAT csv, HEADER true, ENCODING 'UTF8')"
-    )
+        skipped = [name for name in names if name.lower() not in target_set]
+        if skipped:
+            shown = ", ".join(skipped[:10]) + (" ..." if len(skipped) > 10 else "")
+            print(
+                f"Примечание: в {path.name} пропускаю {len(skipped)} столбцов, "
+                f"которых нет в новой базе: {shown}"
+            )
+        if "id" not in common and "id" in target_set:
+            print(f"Примечание: в {path.name} нет столбца id — PostgreSQL назначит номера сам.")
 
-    def csv_chunks():
-        yield header.encode("utf-8")
-        cursor = sqlite_conn.execute(select_sql)
-        buffer = []
-        size = 0
-        for row in cursor:
-            values = [conv(v) for conv, v in zip(converters, row)]
-            line = ",".join(csv_field(v) for v in values) + "\n"
-            buffer.append(line)
-            size += len(line)
-            if size >= 65536:
+        type_by_lower = {name.lower(): types[i] for i, name in enumerate(names)}
+        sources.append(
+            {
+                "path": path,
+                "table": table,
+                "names": names,
+                "types": types,
+                "total": total,
+                "common": common,
+                "source_name": {name: source_by_lower[name] for name in common},
+                "converters": [converter_for(type_by_lower[name]) for name in common],
+                "id_pos": common.index("id") if "id" in common else None,
+                "has_id": "id" in source_by_lower,
+                "order_by": source_by_lower.get("id"),
+            }
+        )
+    return sources
+
+
+def import_source(conn, source, current_max):
+    path = source["path"]
+    total = source["total"]
+    if total == 0:
+        return 0, ""
+
+    table = source["table"]
+    common = source["common"]
+    qt = quote_sqlite(table)
+    id_pos = source["id_pos"]
+    offset = None
+    id_range_text = ""
+
+    sqlite_conn = sqlite3.connect(str(path))
+    try:
+        if id_pos is not None:
+            qid = quote_sqlite(source["source_name"]["id"])
+            row = sqlite_conn.execute(
+                f"SELECT MIN({qid}), MAX({qid}), "
+                f"SUM(CASE WHEN {qid} IS NULL THEN 1 ELSE 0 END) FROM {qt}"
+            ).fetchone()
+            min_id, max_id, null_ids = row
+            if null_ids:
+                raise UserError(f"{path.name}: есть строки без id — перенос невозможен.")
+            min_id = int(min_id)
+            max_id = int(max_id)
+            # Первый файл в пустую базу сохраняет свои id; остальные сдвигаются
+            # после максимального id, чтобы не было конфликтов.
+            offset = 0 if current_max == 0 else current_max - min_id + 1
+            new_min = min_id + offset
+            new_max = max_id + offset
+            id_range_text = f" (id {min_id}..{max_id} -> {new_min}..{new_max})"
+
+        select_cols = ", ".join(
+            quote_sqlite(source["source_name"][name]) for name in common
+        )
+        order_col = source["order_by"]
+        order_sql = f" ORDER BY {quote_sqlite(order_col)}" if order_col else " ORDER BY rowid"
+        select_sql = f"SELECT {select_cols} FROM {qt}{order_sql}"
+        converters = source["converters"]
+        header = ",".join(quote_pg(name) for name in common) + "\n"
+        copy_sql = (
+            f"COPY database ({', '.join(quote_pg(n) for n in common)}) "
+            "FROM STDIN WITH (FORMAT csv, HEADER true, ENCODING 'UTF8')"
+        )
+
+        def csv_chunks():
+            yield header.encode("utf-8")
+            cursor = sqlite_conn.execute(select_sql)
+            buffer = []
+            size = 0
+            for row in cursor:
+                values = []
+                for idx, (conv, value) in enumerate(zip(converters, row)):
+                    if idx == id_pos:
+                        try:
+                            values.append(str(int(value) + offset))
+                        except (TypeError, ValueError) as exc:
+                            raise UserError(
+                                f"{path.name}: некорректный id {value!r}."
+                            ) from exc
+                    else:
+                        values.append(conv(value))
+                line = ",".join(csv_field(v) for v in values) + "\n"
+                buffer.append(line)
+                size += len(line)
+                if size >= 65536:
+                    yield "".join(buffer).encode("utf-8")
+                    buffer = []
+                    size = 0
+            if buffer:
                 yield "".join(buffer).encode("utf-8")
-                buffer = []
-                size = 0
-        if buffer:
-            yield "".join(buffer).encode("utf-8")
+
+        if id_pos is None:
+            # Без явного id строки получат nextval — последовательность должна
+            # быть уже после существующих записей.
+            sync_sequence(conn)
+        conn.copy_csv(copy_sql, csv_chunks())
+    finally:
+        sqlite_conn.close()
+    return total, id_range_text
+
+
+def migrate_sources(sources, conn, args):
+    existing = int(conn.scalar("SELECT count(*) FROM database") or 0)
+    replace = args.replace
+    append = args.append
+
+    if existing > 0 and not replace and not append:
+        if not args.yes and sys.stdin.isatty():
+            answer = input(
+                f"В базе уже {existing} случаев. Добавить новые к существующим "
+                "(id будут новыми)? [Y/n]: "
+            ).strip().lower()
+            if answer in ("", "y", "yes", "д", "да"):
+                append = True
+            else:
+                raise UserError(
+                    "Отменено: данные в базе не изменены. Для замены запустите с --replace."
+                )
+        else:
+            raise UserError(
+                f"В базе уже {existing} случаев. Укажите --append (добавить) "
+                "или --replace (заменить)."
+            )
 
     conn.execute("BEGIN")
     try:
-        if existing > 0:
+        if replace and existing > 0:
             conn.execute("DELETE FROM database")
-        conn.copy_csv(copy_sql, csv_chunks())
+        current_max = 0
+        if not replace:
+            current_max = int(conn.scalar("SELECT COALESCE(MAX(id), 0) FROM database") or 0)
+
+        added = 0
+        for index, source in enumerate(sources, 1):
+            if len(sources) > 1:
+                print(f"== [{index}/{len(sources)}] {source['path'].name}")
+            loaded, id_range_text = import_source(conn, source, current_max)
+            added += loaded
+            current_max = int(conn.scalar("SELECT COALESCE(MAX(id), 0) FROM database") or 0)
+            if len(sources) > 1:
+                print(f"  Перенесено: {loaded}{id_range_text}")
+            else:
+                print(f"Перенесено случаев: {loaded}{id_range_text}")
+
+        expected = added if replace else existing + added
         after = int(conn.scalar("SELECT count(*) FROM database") or 0)
-        if after != total:
+        if after != expected:
             raise UserError(
-                f"После импорта в базе {after} случаев, а в SQLite {total}. Изменения отменены."
+                f"После импорта в базе {after} случаев, ожидалось {expected}. Изменения отменены."
             )
-        conn.execute(
-            "SELECT setval(pg_get_serial_sequence('database', 'id'), "
-            "COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM database"
-        )
+        sync_sequence(conn)
         if args.department_info is not None:
             upsert_department_info(conn, args.department_info)
         conn.execute("COMMIT")
@@ -427,9 +546,9 @@ def migrate_cases(sqlite_conn, table, names, types, total, conn, args):
             pass
         raise
 
-    print(f"Перенесено случаев: {total}")
     if replace and existing > 0:
         print(f"Старые случаи в базе заменены (было {existing}).")
+    return existing, added, after, replace
 
 
 def upsert_department_info(conn, path):
@@ -462,63 +581,79 @@ def upsert_department_info(conn, path):
 
 
 def run(args):
-    sqlite_path = find_sqlite_file(args.sqlite_db)
-    print(f"База SQLite: {sqlite_path}")
+    sqlite_paths = find_sqlite_files(args.sqlite_db)
+    file_infos = []
+    if len(sqlite_paths) == 1:
+        print(f"База SQLite: {sqlite_paths[0]}")
+    else:
+        print(f"Баз SQLite: {len(sqlite_paths)}")
+    for index, path in enumerate(sqlite_paths, 1):
+        table, names, types, total = load_sqlite_info(path)
+        file_infos.append((path, table, names, types, total))
+        if len(sqlite_paths) == 1:
+            print(f"Найдено случаев: {total}, столбцов: {len(names)}")
+        else:
+            print(f"  [{index}/{len(sqlite_paths)}] {path.name}: случаев {total}")
 
-    sqlite_conn, table, names, types, total = load_sqlite_info(sqlite_path)
+    host, port, dbname, user, password = connection_settings(args, sqlite_paths[0])
+    ssl_label = "SSL" if args.sslmode != "disable" else "без SSL"
+    print(f"Подключаюсь: {host}:{port}/{dbname}, пользователь {user} ({ssl_label})...")
     try:
-        print(f"Найдено случаев: {total}, столбцов: {len(names)}")
-        host, port, dbname, user, password = connection_settings(args, sqlite_path)
-        ssl_label = "SSL" if args.sslmode != "disable" else "без SSL"
-        print(f"Подключаюсь: {host}:{port}/{dbname}, пользователь {user} ({ssl_label})...")
-        try:
-            conn = Connection(
-                host=host,
-                port=port,
-                dbname=dbname,
-                user=user,
-                password=password,
-                sslmode=args.sslmode,
-            )
-        except PgError as exc:
-            if exc.code == "3D000":
-                raise UserError(
-                    f"База '{dbname}' не найдена на сервере. Создайте её администратором: "
-                    f"cd server/docker && ./db.sh add {dbname}"
-                ) from exc
-            if exc.code == "28P01":
-                raise UserError(
-                    f"Неверный пароль для пользователя '{user}'. "
-                    "Возьмите password из settings.ini клиента или из PB_DB_PASS в .env."
-                ) from exc
-            raise
-        try:
-            version = conn.scalar("SHOW server_version")
-            print(f"Подключено: PostgreSQL {version}")
-            ensure_schema(conn, args, sqlite_path)
-            migrate_cases(sqlite_conn, table, names, types, total, conn, args)
-        finally:
-            conn.close()
+        conn = Connection(
+            host=host,
+            port=port,
+            dbname=dbname,
+            user=user,
+            password=password,
+            sslmode=args.sslmode,
+        )
+    except PgError as exc:
+        if exc.code == "3D000":
+            raise UserError(
+                f"База '{dbname}' не найдена на сервере. Создайте её администратором: "
+                f"cd server/docker && ./db.sh add {dbname}"
+            ) from exc
+        if exc.code == "28P01":
+            raise UserError(
+                f"Неверный пароль для пользователя '{user}'. "
+                "Возьмите password из settings.ini клиента или из PB_DB_PASS в .env."
+            ) from exc
+        raise
+    try:
+        version = conn.scalar("SHOW server_version")
+        print(f"Подключено: PostgreSQL {version}")
+        ensure_schema(conn, args)
+        sources = analyze_sources(file_infos, target_columns(conn))
+        existing, added, after, _ = migrate_sources(sources, conn, args)
     finally:
-        sqlite_conn.close()
+        conn.close()
 
     print()
     print("Готово.")
-    print(f"  Случаев в базе '{dbname}': {total}")
+    if len(sources) > 1:
+        print(f"  Файлов: {len(sources)}")
+    print(f"  Добавлено случаев: {added}")
+    print(f"  Случаев в базе '{dbname}': {after}")
     return 0
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Перенос случаев из старой базы SQLite (DataBase.db) в PostgreSQL.",
+        description="Перенос случаев из старых баз SQLite (DataBase.db) в PostgreSQL.",
         epilog=(
             "Примеры:\n"
-            "  python3 migrate.py DataBase.db --settings settings.ini\n"
+            "  python3 migrate.py\n"
+            "  python3 migrate.py DataBase.db DataBase2.db --settings settings.ini\n"
+            "  python3 migrate.py DataBase.db --host 10.0.0.5 --dbname travma --append\n"
             "  python3 migrate.py DataBase.db --host 10.0.0.5 --dbname travma --replace"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("sqlite_db", nargs="?", help="путь к файлу DataBase.db")
+    parser.add_argument(
+        "sqlite_db",
+        nargs="*",
+        help="файл(ы) DataBase.db или папка с ними (по умолчанию все *.db в текущей папке)",
+    )
     parser.add_argument(
         "--settings",
         type=Path,
@@ -535,7 +670,13 @@ def build_parser():
         default="require",
         help="SSL: require (по умолчанию) или disable",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--append",
+        action="store_true",
+        help="добавить случаи к существующим (новые id, без замены)",
+    )
+    mode.add_argument(
         "--replace",
         action="store_true",
         help="заменить уже существующие случаи в базе",

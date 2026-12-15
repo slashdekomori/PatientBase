@@ -4,15 +4,23 @@
 
 ```bash
 python3 migrate.py DataBase.db --settings settings.ini
+python3 migrate.py DataBase.db DataBase2.db hirurgia.db --settings settings.ini
 python3 migrate.py DataBase.db --host 10.148.170.66 --port 5432 --dbname travma
+python3 migrate.py DataBase.db --append                   # добавить к существующим (новые id)
 python3 migrate.py DataBase.db --replace                  # заменить существующие случаи
 python3 migrate.py DataBase.db --department-info Sources_files/DepartmentInfo.json
 python3 migrate.py DataBase.db --sslmode disable          # только для сервера без SSL
 python3 migrate.py DataBase.db --yes                      # без вопросов
 ```
 
-Если в базе уже есть случаи, скрипт спросит, заменить ли их; с `--replace`
-заменяет без вопроса. Замена и импорт идут одной транзакцией.
+Несколько файлов можно передать списком или положить все `*.db` в папку (тогда
+`python3 migrate.py` возьмёт их все). Первый файл в пустую базу сохраняет свои
+id, каждый следующий получает id после максимального в базе; дубликаты
+пациентов не удаляются.
+
+Если в базе уже есть случаи, скрипт спросит, добавить ли новые. С `--append`
+добавляет без вопроса, с `--replace` заменяет все существующие. Импорт и
+замена идут одной транзакцией.
 
 ## DepartmentInfo.json отдельно
 
