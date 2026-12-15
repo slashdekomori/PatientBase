@@ -159,7 +159,10 @@ cmd_list() {
 
 cmd_check() {
     local name="${1:-}" columns
-    [ -n "$name" ] || name="$(require_env PB_DB_NAME)"
+    [ -n "$name" ] || name="$(env_get PB_DB_NAME)"
+    case "$name" in
+    "" | change-me | ПОМЕНЯТЬ*) die "Укажите имя базы: ./db.sh check <имя>" ;;
+    esac
     echo "ssl: $(psql_admin -d "$name" -tA -c 'SHOW ssl' | tr -d '[:space:]')"
     echo "cyrillic ILIKE (expect t): $(psql_admin -d "$name" -tA -c "SELECT 'ЖЕНЯ' ILIKE 'женя'" | tr -d '[:space:]')"
     columns="$(verify_schema "$name")"

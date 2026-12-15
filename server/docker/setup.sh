@@ -93,20 +93,24 @@ env_fill_pass PB_ADMIN_PASS
 env_fill PB_DB_USER "${PB_DB_USER:-pb}"
 env_fill_pass PB_DB_PASS
 
-if is_placeholder "$(env_get PB_DB_NAME)"; then
-    DB_NAME="${PB_DB_NAME:-}"
-    if [ -z "$DB_NAME" ] && [ -t 0 ]; then
-        printf 'Имя базы первого отделения (например, travma) [patientbase]: '
-        read -r DB_NAME
+# PB_DB_NAME — только для первой базы при обычной установке. Если ключ уже есть
+# в .env (в том числе пустой), не трогаем: пусто = базы создаст ./db.sh import/add.
+if [ "$CREATED" = 1 ] || ! grep -qE '^[[:space:]]*PB_DB_NAME=' .env; then
+    if is_placeholder "$(env_get PB_DB_NAME)"; then
+        DB_NAME="${PB_DB_NAME:-}"
+        if [ -z "$DB_NAME" ] && [ -t 0 ]; then
+            printf 'Имя базы первого отделения (например, travma) [patientbase]: '
+            read -r DB_NAME
+        fi
+        DB_NAME="${DB_NAME:-patientbase}"
+        [[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] ||
+            die "Имя базы '$DB_NAME': строчная латиница, цифры и _ (пример: travma)"
+        case "$DB_NAME" in
+        postgres | template0 | template1) die "Имя '$DB_NAME' занято системой" ;;
+        esac
+        env_set PB_DB_NAME "$DB_NAME"
+        FILLED=1
     fi
-    DB_NAME="${DB_NAME:-patientbase}"
-    [[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] ||
-        die "Имя базы '$DB_NAME': строчная латиница, цифры и _ (пример: travma)"
-    case "$DB_NAME" in
-    postgres | template0 | template1) die "Имя '$DB_NAME' занято системой" ;;
-    esac
-    env_set PB_DB_NAME "$DB_NAME"
-    FILLED=1
 fi
 
 env_fill PB_PORT "${PB_PORT:-5432}"
@@ -133,12 +137,14 @@ fi
 
 require_env PB_ADMIN_PASS >/dev/null # проверка для compose (PB_ADMIN_PASS:?...)
 DB_USER="$(require_env PB_DB_USER)"
-DB_NAME="$(require_env PB_DB_NAME)"
+DB_NAME="$(env_get PB_DB_NAME)"
 PORT="$(env_get PB_PORT)"; PORT="${PORT:-5432}"
 BIND_ADDR="$(env_get PB_BIND_ADDR)"; BIND_ADDR="${BIND_ADDR:-0.0.0.0}"
 
-[[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] ||
-    die "PB_DB_NAME в .env: строчная латиница, цифры и _ (пример: travma)"
+if ! is_placeholder "$DB_NAME"; then
+    [[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] ||
+        die "PB_DB_NAME в .env: строчная латиница, цифры и _ (пример: travma)"
+fi
 [[ "$DB_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "PB_DB_USER в .env: строчная латиница, цифры и _"
 [ "$DB_USER" != "postgres" ] || die "PB_DB_USER=postgres использовать нельзя"
 
@@ -146,9 +152,13 @@ echo "Собираю образ и запускаю контейнер..."
 docker compose up -d --build --wait --wait-timeout 180
 
 # Базы отделений создает только db.sh; setup.sh просто вызывает его.
-echo "Проверяю базу первого отделения '$DB_NAME'..."
-./db.sh add --if-not-exists "$DB_NAME"
-./db.sh check "$DB_NAME"
+if is_placeholder "$DB_NAME"; then
+    echo "PB_DB_NAME пуст — базы не создаю (добавьте ./db.sh add <имя> или ./db.sh import <каталог>)"
+else
+    echo "Проверяю базу первого отделения '$DB_NAME'..."
+    ./db.sh add --if-not-exists "$DB_NAME"
+    ./db.sh check "$DB_NAME"
+fi
 
 cat <<EOF
 
@@ -158,6 +168,7 @@ cat <<EOF
 Дальше:
   ./db.sh list                 список баз
   ./db.sh add <имя>            еще одно отделение
+  ./db.sh import <каталог>     все базы из дампов (свежий на базу)
   ./db.sh backup               бэкап всех баз в ./backups
   ./db.sh passwords            применить пароли после правки .env
 EOF
