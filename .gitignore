@@ -5,6 +5,9 @@
 /*.zip
 */build/
 
+# db-migration: generated Python cache
+/db-migration/__pycache__/
+
 # DocParser: generated/local data
 /docparser/.venv/
 /docparser/.venv-win/

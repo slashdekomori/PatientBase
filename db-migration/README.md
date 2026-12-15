@@ -1,18 +1,21 @@
-1. Скопировать папку `db-migration/` туда где есть доступ к новой базе
-2. Перейти в папку `db-migration/`
-3. Поместить файл `Database.db` в папку `db-migration/`
-4. Запустить команду:
-python3 sqlite_to_csv.py DataBase.db
-5. Запустить команду:
-PGPASSWORD='<пароль>' PGSSLMODE=require psql -h <IP-сервера> -U pb -d <Название-базы> -f load_cases.sql
+# Перенос базы (SQLite → PostgreSQL)
 
-Для добавления хранилища DOCX в уже существующую базу отделения:
-PGPASSWORD='<пароль>' PGSSLMODE=require psql -h <IP-сервера> -U pb -d <Название-базы> -f case_documents.sql
+1. Положите в эту папку `DataBase.db` и `settings.ini` клиента.
+2. При необходимости в `settings.ini` поменяйте в  поле `name=` на
+   имя отделения (`travma`, `neurohir`, ...) и `host=`, если сервер другой.
+3. Запустите:
 
-Для хранения настроек отделения (DepartmentInfo.json) на сервере:
-PGPASSWORD='<пароль>' PGSSLMODE=require psql -h <IP-сервера> -U pb -d <Название-базы> -f department_info.sql
+   ```bash
+   python3 migrate.py
+   ```
 
-Загрузить готовый DepartmentInfo.json в базу отделения:
-PGPASSWORD='<пароль>' PGSSLMODE=require python3 load_department_info.py DepartmentInfo.json -h <IP-сервера> -U pb -d <Название-базы>
+Готово. `psql` и дополнительные пакеты не нужны — только Python 3.
 
-Клиент при каждом запуске сам синхронизирует настройки с сервером: если в базе пусто, а локальный файл есть — загружает его; если локальный файл правился без связи с сервером — загружает локальные изменения. Окно настроек записывает изменения в базу, а при недоступности сервера — только локально.
+Если базы отделения на сервере ещё нет, администратор создаёт её так:
+
+```bash
+cd server/docker && ./db.sh add travma
+```
+
+Дополнительные параметры: `python3 migrate.py --help`.
+Старый способ через `psql` и CSV: [LEGACY.md](LEGACY.md).
