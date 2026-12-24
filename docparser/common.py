@@ -310,7 +310,7 @@ def add_consulation_result_to_date(data, date, consultation_result):
 
 
 def add_consultation_to_date(data, date, consultation_variant):
-    if f"Consultation{date}" in data:
+    if f"Consultations{date}" in data:
         data[f"Consultations{date}"] += consultation_variant
     else:
         data[f"Consultations{date}"] = (
@@ -752,6 +752,14 @@ def delete_docx_files(files):
         delete_docx_file(doc)
 
 
+# ============================================================================
+# LEGACY PATH: print_hystory и словарь function_map - старый монолитный путь
+# сборки истории. В актуальном приложении НЕ используется: C++ всегда шлёт
+# documents[] и TreatmentInStacionare=true, тогда DocParser.render_documents
+# идёт по documents[] (см. DocParser.py). Оставлен только как фолбэк для
+# self_test/test_data; не расширять. Дневники здесь идут через
+# ParseDiaries.ParseConservativeDiaries/ParsePostOperationDiaries (тоже LEGACY).
+# ============================================================================
 def print_hystory(data, output_file):
     date_of_round_examination = parse_date_of_obhod_szaveduyusim_examination(data)
     date_of_first_operation = parse_operation_begin_date(data, "")

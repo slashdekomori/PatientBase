@@ -96,9 +96,11 @@ def finalize_document(entry, data, template):
         # Он может попадать в дополнительный дневник, которого не было в
         # обычной сетке. Старый счётчик (index+1)%9/%10 здесь не используем,
         # иначе возможны дубли на соседних датах.
-        if entry.get("has_etap_epicrisis") or data.get("HasEtapEpicrisis"):
+        # Единственный источник решения об этапном эпикризе - флаг из C++
+        # (расписание от IncomeDate: +9 дней, далее каждые 10). Внутри
+        # ParseDiaries старые формулы % 9/% 10 больше не используются.
+        if entry.get("has_etap_epicrisis"):
             ParseDiaries.parse_etap_epicrisis(data, diary_date)
-            data["HasEtapEpicrisis"] = False
         else:
             data["EtapEpicrisis"] = ""
             data["EtapEpicrisisText"] = ""
@@ -245,8 +247,6 @@ def render_documents(data, output_file):
             next_kind = documents[index + 1].get("kind") if index + 1 < len(documents) else None
             if next_kind == "Epicrisis":
                 document_data["CurrentJalobi"] = "не предъявляет"
-            if entry.get("has_etap_epicrisis"):
-                document_data["HasEtapEpicrisis"] = True
 
         # Назначения на одну календарную дату печатаются один раз. Это убирает
         # дубли: дооперационный дневник + протокол операции + послеоперационный

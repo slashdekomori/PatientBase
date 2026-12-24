@@ -21,11 +21,11 @@ PATH_TO_FORM045_HUMAN = "шаблоны_основных_документов/Ф
 
 # ==========================================Дневники==================================================================
 
-# WORDS_TO_REMOVE_IN_LOCAL_STATUS_FOR_DIARIES = [
-#             "выраженный", "выраженная", "выраженные", "умеренный", "умеренная", "умеренное"
-#             "умеренно", "умерено", "деформация", "при поступлении", "небольшой", "незначительная"
-#             "незначительный", "незначительное", "незначительно", "нерезко", "резко"
-#         ]
+# В актуальном пути (documents[] + RandomizedInClient) расписание, даты,
+# витальные и стадии состояния приходят из C++; тексты дневников (в т.ч.
+# локальный статус) генерирует этот модуль + правила local_status_rules из
+# DepartmentInfo.json (ParseDiaries.apply_local_status_rule). Списки ниже -
+# фолбэк для legacy-пути print_hystory (без documents[]).
 
 WORDS_TO_REMOVE_IN_LOCAL_STATUS_FOR_DIARIES = [
     "выраженн",
@@ -72,6 +72,12 @@ def get_max_index_for_words_to_insert(data):
 
 
 # ==========================================Состояние пациента==========================================================
+
+# LEGACY-фолбэк: точное зеркало C++ (client/Common/diariesparser.cpp:
+# BuildConditionStages / BuildCurrentPatientCondition). В актуальном пути
+# (RandomizedInClient) CurrentPatientCondition считает C++, а
+# ParseDiaries.parse_current_patient_condition выходит досрочно. Формулы
+# держать синхронными с C++ (используются только legacy print_hystory).
 
 CONDITION_DEGRIES = ["средней степени тяжести", "удовлетворительное"]
 

@@ -489,6 +489,83 @@ def verify_case(data):
     return "отдельные документы"
 
 
+def check_etap_epicrisis_single_source():
+    """Регрессия: этапный эпикриз решается ТОЛЬКО флагом has_etap_epicrisis из C++.
+
+    Индекс 9 выбран намеренно: старая формула (index + 1) % 10 == 0 сработала бы
+    и без флага. Проверяем, что:
+      - if_round_parse_obhod_for_diary больше не трогает EtapEpicrisis;
+      - finalize_document выставляет/очищает эпикриз только по флагу.
+    """
+    def make_data():
+        data = TrackedDict(test_data.make_case(test_data.CASES[0]))
+        data["print_settings"] = ["ALL_HYSTORY"]
+        data["Diaries_every_day"] = False
+        # Как load_info_about_department из DepartmentInfo (в self-test его нет).
+        data["DoctorName"] = "Иванов И.И."
+        data["HeadOfDepartment"] = "Петров П.П."
+        data["DepartmentName"] = "Нейрохирургическое"
+        data["CurrentPatientCondition"] = "удовлетворительное"
+        data["CurrentDiaryDate_rus"] = "10.11.2026 08:15"
+        data["CurrentNaznacheniya"] = "без назначений"
+        data["CurrentObservationPlane"] = "без изменений"
+        data["CurrentMedicalInveroments"] = "не проводились"
+        # Как в process_json_data(): даты переводятся в datetime до рендера.
+        common.parse_birthday_date(data)
+        common.parse_treatment_in_stacionare(data)
+        common.parse_all_dates_in_rus(data)
+        data["RandomizedInClient"] = True
+        return data
+
+    # 1. Старая формула удалена: функция обхода не перетирает EtapEpicrisis.
+    data = make_data()
+    data["EtapEpicrisis"] = "sentinel"
+    data["EtapEpicrisisText"] = "sentinel"
+    ParseDiaries.if_round_parse_obhod_for_diary(
+        data, datetime.datetime(2026, 11, 10, 8, 15), 9
+    )
+    expect_equal(
+        data["EtapEpicrisis"],
+        "sentinel",
+        "if_round_parse_obhod_for_diary не должен менять EtapEpicrisis",
+    )
+    expect_equal(
+        data["EtapEpicrisisText"],
+        "sentinel",
+        "if_round_parse_obhod_for_diary не должен менять EtapEpicrisisText",
+    )
+
+    # 2. finalize_document: без флага - пусто (даже на индексе 9), с флагом - текст.
+    entry = {
+        "kind": "ConservativeDiary",
+        "diary_date": "10.11.2026",
+        "diary_index": 9,
+        "max_diary_index": 20,
+        "diary_seed": 12345,
+    }
+
+    entry["has_etap_epicrisis"] = False
+    without_etap = make_data()
+    with dry_render():
+        DocParser.finalize_document(entry, without_etap, None)
+    expect_equal(without_etap.get("EtapEpicrisis"), "", "EtapEpicrisis без флага")
+    expect_equal(without_etap.get("EtapEpicrisisText"), "", "EtapEpicrisisText без флага")
+
+    entry["has_etap_epicrisis"] = True
+    with_etap = make_data()
+    with dry_render():
+        DocParser.finalize_document(entry, with_etap, None)
+    expect(
+        "Этапный эпикриз" in (with_etap.get("EtapEpicrisis") or ""),
+        "EtapEpicrisis с флагом не заполнен",
+    )
+    expect(
+        len(with_etap.get("EtapEpicrisisText") or "") > 0,
+        "EtapEpicrisisText с флагом пуст",
+    )
+    return "индекс 9: без флага пусто, с флагом заполнено"
+
+
 def run():
     report = Report()
     print("=== DocParser self-test ===")
@@ -499,6 +576,7 @@ def run():
     run_check("dates: дата обхода при отказе", check_round_examination_dates, report)
     run_check("отказ: поля обхода", check_refusal_fields, report)
     run_check("diaries: динамика состояния", check_condition_dynamics, report)
+    run_check("diaries: этапный эпикриз — только флаг C++", check_etap_epicrisis_single_source, report)
     run_check("documents: порядок рендера", check_document_contract, report)
     run_check("documents: merge дат *_rus", check_document_merge_dates, report)
 

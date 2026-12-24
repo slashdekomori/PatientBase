@@ -1,3 +1,17 @@
+"""Генерация текстов дневников (консервативных и послеоперационных).
+
+Контракт с C++ (client/Common/diariesparser.cpp, client/JSON/json_printer.cpp):
+  - при documents[] + RandomizedInClient C++ владеет расписанием дневников
+    (BuildDiaryDates), датой/временем (BuildDiaryDateTime), витальными
+    (GenerateCurrentVitals), стадиями состояния (BuildCurrentPatientCondition)
+    и флагом этапного эпикриза (has_etap_epicrisis); Python дописывает только
+    текстовые поля (жалобы, локальный статус, наблюдение, манипуляции и т.п.).
+  - функции с пометкой LEGACY используются только старым путём
+    common.print_hystory (когда documents[] отсутствует) и не развиваются.
+  - этапный эпикриз применяется ТОЛЬКО в DocParser.finalize_document по
+    has_etap_epicrisis; старые формулы (index + 1) % 9/% 10 удалены.
+"""
+
 import random
 import datetime
 from datetime import timedelta
@@ -285,6 +299,10 @@ def _get_manipulation_dates(data, date_begin, date_end):
     return manipulation_dates
 
 
+# LEGACY: расписание дневников для documents[] считает C++
+# (DiariesParser::BuildDiaryDates в client/Common/diariesparser.cpp).
+# Эта функция - фолбэк для ParseConservativeDiaries/ParsePostOperationDiaries
+# (legacy print_hystory); не расширять и держать в согласии с C++.
 def _build_diary_dates(data, date_begin, date_end, daily_tail):
     begin = date_begin.date()
     end = date_end.date()
@@ -391,18 +409,11 @@ def if_round_parse_obhod_for_diary(data, date, current_diary_index):
         data["Zaveduyushiy"] = ""
         data["IsRoundExamination"] = "без изменений."
 
-    if (
-        ((index + 1) % 10 == 0 or (index + 1) % 9 == 0)
-        and index > 0
-        and not data["Diaries_every_day"]
-    ):
-        parse_etap_epicrisis(data, date)
-    elif (index + 1) % 10 == 0 and index > 0 and data["Diaries_every_day"]:
-        parse_etap_epicrisis(data, date)
-    else:
-        data["EtapEpicrisis"] = ""
-        data["EtapEpicrisisText"] = ""
-
+    # Этапный эпикриз в documents[]-пути решается ТОЛЬКО в DocParser.finalize_document
+    # по флагу has_etap_epicrisis, который расписывает C++ (DiariesParser/
+    # JSONPrinter: IncomeDate + 9 дней, далее каждые 10 дней). Старая формула
+    # (index + 1) % 9/%10 удалена: она дублировала решение и конфликтовала с
+    # расписанием клиента. Legacy-путь print_hystory этапный эпикриз не печатает.
 
 def parse_jalobi_for_conservative_diaries(data):
     if "JalobiForDiaries" not in data:
@@ -511,6 +522,8 @@ def parse_current_nevrologic_status(data):
     data["CurrentMeningialStatus"] = meningial_status
 
 
+# LEGACY-фолбэк: дата/время дневника в актуальном пути приходят из C++
+# (BuildDiaryDateTime); при RandomizedInClient функция выходит досрочно.
 def parse_current_date_for_conservative_diary(data, date):
     # Дата и минуты дневника уже сгенерированы клиентом.
     if data.get("RandomizedInClient") and "CurrentDiaryDate_rus" in data:
@@ -532,6 +545,8 @@ def parse_current_date_for_conservative_diary(data, date):
     data["CurrentDiaryDate_rus"] = new_date.strftime("%d.%m.%Y %H:%M")
 
 
+# LEGACY-фолбэк: дата/время дневника в актуальном пути приходят из C++
+# (BuildDiaryDateTime); при RandomizedInClient функция выходит досрочно.
 def parse_current_date_for_postoperation_diary(data, date, index):
     # Дата и минуты дневника уже сгенерированы клиентом.
     if data.get("RandomizedInClient") and "CurrentDiaryDate_rus" in data:
@@ -1049,6 +1064,8 @@ def parse_postoperation_diary(data, current_diaty_date, index, max_diary_index):
     parse_vipisnoy_text(data, current_diaty_date)
 
 
+# LEGACY-путь (print_hystory без documents[]): не развивать. Актуальный путь -
+# DocParser.render_documents + C++ DiariesParser/JSONPrinter.
 # не стал объединять функции т.к. немного разная логика работы для консервативных и послеоперативных дневников.
 def ParseConservativeDiaries(
     data, date_begin, date_end, doc_to_delete, output_file_path
@@ -1086,6 +1103,7 @@ def ParseConservativeDiaries(
         return False
 
 
+# LEGACY-путь (print_hystory без documents[]): не развивать.
 def ParsePostOperationDiaries(
     data, date_begin, date_end, doc_to_delete, output_file_path
 ):
@@ -1122,5 +1140,8 @@ def ParsePostOperationDiaries(
         return False
 
 
+# LEGACY-заглушка для словаря print_hystory (Diaries -> ParseDiaries.ParseDiaries).
+# В documents[]-пути не используется (там ParseConservativeDiaries/ParsePostOperationDiaries
+# тоже не вызываются: дневники рендерит render_documents).
 def ParseDiaries(data):
     return False
