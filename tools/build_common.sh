@@ -40,6 +40,18 @@ cp "${CLIENT}/DocParser.bin" "${CLIENT}/settings.ini" "$DIST_LINUX/"
 cp -r "${CLIENT}/Sources_files" "$DIST_LINUX/"
 chmod +x "$DIST_LINUX/DocParser.bin"
 
+# --- OCR: языковые модели Tesseract ------------------------------------------
+# libtesseract.so / liblept.so и их зависимости попадут в lib/ автоматически:
+# обход ldd ниже собирает всё, на что ссылается PatientBase. Модели можно не
+# паковать, если на целевых машинах есть системные tesseract-langpack-rus/eng
+# (тогда сработает системный путь /usr/share/tesseract-ocr/*/tessdata).
+if [ -d "${CLIENT}/tessdata" ]; then
+    cp -r "${CLIENT}/tessdata" "$DIST_LINUX/tessdata"
+else
+    echo "WARNING: client/tessdata not found - OCR language models are not bundled." >&2
+    echo "         Install tesseract-langpack-rus/eng on target machines or add the folder." >&2
+fi
+
 # Templates are not bundled yet: the per-department layout is still being
 # finalised. Point TEMPLATES_DIR at a ready folder to include it, or let the
 # developer copy шаблоны_основных_документов/ into dist-$TARGET manually.

@@ -25,6 +25,9 @@ class DataBase;
 
 class QThread;
 class QTimer;
+class CaptureCountdown;
+class OcrResultDialog;
+struct ScreenCaptureResult;
 
 class DataBase : public QMainWindow
 {
@@ -74,6 +77,7 @@ private slots:
     void on_action_triggered();
     void on_copy_triggered();
     void OpenSettingsWindow();
+    void OcrActionTriggered();
     void ImportLocalHistories();
     void OpenDocxSyncLog();
     void AutosaveTimeout();
@@ -119,6 +123,20 @@ private:
     AddAnalisesWindow dop_analises_window;
     PrintWindow* print_window = nullptr;
     SearchWindow* search_window = nullptr;
+    // Окно результата OCR (одно одновременно; самоудаляется через
+    // WA_DeleteOnClose, поле обнуляется по destroyed).
+    OcrResultDialog* ocr_dialog_ = nullptr;
+    // Окно отсчёта перед снимком экрана (одно одновременно; самоудаляется,
+    // поле обнуляется по destroyed).
+    CaptureCountdown* ocr_countdown_ = nullptr;
+
+    // OCR: сворачивание окна -> отсчёт -> снимок -> выделение -> диалог.
+    // После отсчёта даём окнам перерисоваться, затем снимаем рабочий стол
+    // (снимок по клику по меню содержал бы наше же окно на переднем плане).
+    void OcrCaptureRequested();
+    void StartOcrSelection(const ScreenCaptureResult& capture);
+    // Возврат из свёрнутого состояния с сохранением maximized, если был.
+    void RestoreWindow();
 
     //дополнительные переменные==========================================
     std::optional<int> patient_id_ = std::nullopt;

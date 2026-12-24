@@ -14,7 +14,9 @@ esac
 
 if [ "${1:-}" = "--install-deps" ]; then
     # Package names are best guesses - verify with: dnf search qt6 | grep -E "base|postgres"
-    sudo dnf install -y gcc-c++ make git qt6-qtbase-devel qt6-qtbase-postgresql
+    sudo dnf install -y gcc-c++ make git pkgconf \
+        qt6-qtbase-devel qt6-qtbase-postgresql \
+        tesseract-devel leptonica-devel tesseract-langpack-rus tesseract-langpack-eng
 fi
 
 # RED OS 8: Qt 6 only (matches the Windows build)

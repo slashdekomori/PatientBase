@@ -6,6 +6,11 @@
 #include "Common/departmentinforepository.h"
 #include "Common/documentsync.h"
 
+#include "GUI/capturecountdown.h"
+#include "GUI/ocrresultdialog.h"
+#include "GUI/screenselector.h"
+#include "OCR/screencapture.h"
+
 #include <QAction>
 #include <QCompleter>
 #include <QCoreApplication>
@@ -232,6 +237,7 @@ void DataBase::ConnectButtons() {
     connect(ui->SearchButton, &QPushButton::clicked, this, &DataBase::SearchButtonClicked);
     connect(ui->AddAnalisesButton, &QPushButton::clicked, this, &DataBase::AddAnalisesButtonClicked);
     connect(ui->settings_action, &QAction::triggered, this, &DataBase::OpenSettingsWindow);
+    connect(ui->ocr_action, &QAction::triggered, this, &DataBase::OcrActionTriggered);
 }
 
 void DataBase::SetSettings() {
@@ -893,6 +899,109 @@ void DataBase::OpenSettingsWindow() {
     SettingsWindow window(this);
     window.exec();
     lock.Release();
+}
+
+void DataBase::OcrActionTriggered() {
+    // Одно окно результата одновременно: поднимаем уже открытое.
+    if (ocr_dialog_) {
+        ocr_dialog_->raise();
+        ocr_dialog_->activateWindow();
+        return;
+    }
+    // Отсчёт перед снимком уже идёт: второй захват не запускаем.
+    if (ocr_countdown_) {
+        ocr_countdown_->raise();
+        ocr_countdown_->activateWindow();
+        return;
+    }
+
+    // Механизм захвата проверяем заранее, чтобы не сворачивать окно зря.
+    QString capture_error;
+    if (!ScreenCapture::CreateBackend(&capture_error)) {
+        QMessageBox::warning(this, QStringLiteral("OCR"),
+                             QStringLiteral("Захват экрана недоступен.\n\n%1\n\n%2")
+                                 .arg(capture_error, ScreenCapture::PlatformDescription()));
+        return;
+    }
+
+    // Сворачиваем окно и даём пользователю время переключиться на нужное
+    // приложение: снимок «по клику» содержал бы наше окно на переднем плане.
+    showMinimized();
+
+    ocr_countdown_ = new CaptureCountdown(CaptureCountdown::kCountdownMs, this);
+    connect(ocr_countdown_, &QObject::destroyed, this, [this]() { ocr_countdown_ = nullptr; });
+    connect(ocr_countdown_, &CaptureCountdown::Triggered, this, &DataBase::OcrCaptureRequested);
+    connect(ocr_countdown_, &CaptureCountdown::Cancelled, this, [this]() { RestoreWindow(); });
+}
+
+void DataBase::OcrCaptureRequested() {
+    // Пауза на анимацию сворачивания и перерисовку чужих окон: если
+    // пользователь кликнул по окну отсчёта сразу, захват мог бы поймать
+    // ещё анимирующееся окно PatientBase.
+    QTimer::singleShot(300, this, [this]() {
+        if (ocr_dialog_ || ocr_countdown_) {
+            return;  // за паузу что-то изменилось: захват не нужен
+        }
+        QString capture_error;
+        auto backend = ScreenCapture::CreateBackend(&capture_error);
+        if (!backend) {
+            RestoreWindow();
+            QMessageBox::warning(this, QStringLiteral("OCR"),
+                                 QStringLiteral("Захват экрана недоступен.\n\n%1\n\n%2")
+                                     .arg(capture_error, ScreenCapture::PlatformDescription()));
+            return;
+        }
+
+        const ScreenCaptureResult capture = backend->CaptureDesktop();
+        if (!capture.success) {
+            RestoreWindow();
+            QMessageBox::warning(this, QStringLiteral("OCR"),
+                                 QStringLiteral("Не удалось получить снимок экрана:\n%1")
+                                     .arg(capture.error));
+            return;
+        }
+
+        StartOcrSelection(capture);
+    });
+}
+
+void DataBase::StartOcrSelection(const ScreenCaptureResult& capture) {
+    // Информация о разрешении для статус-строки окна результата: видно,
+    // что в OCR ушли физические пиксели, а не логические координаты.
+    qreal max_dpr = 1.0;
+    for (const ScreenCaptureBlock& block : capture.blocks) {
+        max_dpr = qMax(max_dpr, block.dpr);
+    }
+    const QString dpr_suffix = capture.is_live_desktop
+        ? QStringLiteral(" (экран %1%)").arg(qRound(max_dpr * 100))
+        : QString();
+
+    // Режим выделения области. ScreenSelector сам удаляет себя после
+    // Selected/Cancelled; вырезанный фрагмент уходит в окно результата.
+    auto* selector = new ScreenSelector(this, this);
+    connect(selector, &ScreenSelector::Selected, this,
+            [this, dpr_suffix](QImage region) {
+        RestoreWindow();
+        ocr_dialog_ = new OcrResultDialog(region, this);
+        connect(ocr_dialog_, &QObject::destroyed, this, [this]() { ocr_dialog_ = nullptr; });
+        ocr_dialog_->SetSourceInfo(QStringLiteral("Фрагмент %1x%2 px%3")
+                                        .arg(region.width())
+                                        .arg(region.height())
+                                        .arg(dpr_suffix));
+        ocr_dialog_->show();
+        ocr_dialog_->activateWindow();
+    });
+    connect(selector, &ScreenSelector::Cancelled, this, [this]() { RestoreWindow(); });
+    selector->Start(capture);
+}
+
+void DataBase::RestoreWindow() {
+    // Возврат из свёрнутого состояния с сохранением maximized (showNormal()
+    // развернул бы развёрнутое окно в обычный размер).
+    setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    show();
+    raise();
+    activateWindow();
 }
 
 

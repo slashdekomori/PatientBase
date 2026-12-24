@@ -32,8 +32,9 @@ if [ -f /etc/os-release ]; then
 fi
 
 # Core build tools and Qt 6 development packages required by PatientBase.pro
-# (QT += core gui sql widgets) and by tools/build_common.sh (qmake, ldd,
-# bundled QPSQL plugin, tar archive).
+# (QT += core gui sql widgets dbus) and by tools/build_common.sh (qmake, ldd,
+# bundled QPSQL plugin, tar archive). Tesseract/Leptonica development headers
+# (client/ocr.pri uses pkg-config); pkgconf provides the pkg-config binary.
 PACKAGES=(
     gcc-c++
     make
@@ -43,8 +44,13 @@ PACKAGES=(
     findutils
     binutils
     which
+    pkgconf
     qt6-qtbase-devel
     qt6-qtbase-postgresql
+    tesseract-devel
+    leptonica-devel
+    tesseract-langpack-rus
+    tesseract-langpack-eng
 )
 
 echo "Installing RED OS 8 build dependencies..."

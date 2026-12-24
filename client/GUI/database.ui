@@ -9738,6 +9738,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
      <string>дополнительно</string>
     </property>
     <addaction name="settings_action"/>
+    <addaction name="ocr_action"/>
     <addaction name="make_copy_action"/>
     <addaction name="import_local_histories_action"/>
     <addaction name="open_sync_log_action"/>
@@ -9754,6 +9755,11 @@ li.checked::marker { content: &quot;\2612&quot;; }
   <action name="settings_action">
    <property name="text">
     <string>Настройки</string>
+   </property>
+  </action>
+  <action name="ocr_action">
+   <property name="text">
+    <string>Распознать текст с экрана (OCR)</string>
    </property>
   </action>
   <action name="make_copy_action">

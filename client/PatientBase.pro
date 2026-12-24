@@ -19,14 +19,21 @@ SOURCES += \
     Common/diariesparser.cpp \
     Common/documentsync.cpp \
     GUI/addanaliseswindow.cpp \
+    GUI/capturecountdown.cpp \
     GUI/database.cpp \
     GUI/localhistoryimportdialog.cpp \
+    GUI/ocrresultdialog.cpp \
     GUI/printwindow.cpp \
+    GUI/screenselector.cpp \
     GUI/searchwindow.cpp \
     GUI/settingswindow.cpp \
     JSON/json.cpp \
     JSON/json_builder.cpp \
     JSON/json_printer.cpp \
+    OCR/imageprocessor.cpp \
+    OCR/ocrprocessor.cpp \
+    OCR/ocrworker.cpp \
+    OCR/screencapture.cpp \
     SQLTable/sqltable.cpp \
     main.cpp
 
@@ -38,23 +45,35 @@ HEADERS += \
     Common/diariesparser.h \
     Common/documentsync.h \
     GUI/addanaliseswindow.h \
+    GUI/capturecountdown.h \
     GUI/database.h \
     GUI/localhistoryimportdialog.h \
+    GUI/ocrresultdialog.h \
     GUI/printwindow.h \
+    GUI/screenselector.h \
     GUI/searchwindow.h \
     GUI/settingswindow.h \
     JSON/json.h \
     JSON/json_builder.h \
     JSON/json_printer.h \
+    OCR/imageprocessor.h \
+    OCR/ocrprocessor.h \
+    OCR/ocrworker.h \
+    OCR/screencapture.h \
     SQLTable/sqltable.h
 
 FORMS += \
     GUI/addanaliseswindow.ui \
     GUI/database.ui \
     GUI/localhistoryimportdialog.ui \
+    GUI/ocrresultdialog.ui \
     GUI/printwindow.ui \
     GUI/searchwindow.ui \
     GUI/settingswindow.ui
+
+# Tesseract OCR 5 + Leptonica (см. ocr.pri; пути задаются TESSERACT_PREFIX /
+# pkg-config, абсолютных путей нет).
+include(ocr.pri)
 
 RESOURCES += \
     resources.qrc

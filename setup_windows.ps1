@@ -250,6 +250,26 @@ if (-not $pg) {
     Write-Warn2 "libpq.dll not found - build will continue, but the app will need PostgreSQL installed on the target PC."
 }
 
+# --- OCR: Tesseract/Leptonica из MSYS2 CLANG64 ------------------------------
+# Qt llvm-mingw kit (clang + libc++) совместим по ABI с CLANG64-сборками.
+$ocrPrefix = $env:TESSERACT_PREFIX
+if (-not $ocrPrefix -and (Test-Path "C:\msys64\clang64\lib\libtesseract.dll.a")) { $ocrPrefix = "C:\msys64\clang64" }
+if (-not $ocrPrefix -and $Download -and (Test-Path "C:\msys64\usr\bin\pacman.exe")) {
+    Write-Step "Installing Tesseract OCR (MSYS2 CLANG64)"
+    & C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed `
+        mingw-w64-clang-x86_64-tesseract-ocr mingw-w64-clang-x86_64-leptonica `
+        mingw-w64-clang-x86_64-tesseract-data-rus mingw-w64-clang-x86_64-tesseract-data-eng
+    if ($LASTEXITCODE -eq 0 -and (Test-Path "C:\msys64\clang64\lib\libtesseract.dll.a")) {
+        $ocrPrefix = "C:\msys64\clang64"
+    }
+}
+if ($ocrPrefix) { Write-Ok "Tesseract (OCR): $ocrPrefix" }
+else {
+    throw ("Tesseract for OCR not found (MSYS2 CLANG64 at C:\msys64 expected). " +
+           "Install it (see build_windows.ps1 header) and re-run, or set TESSERACT_PREFIX.")
+}
+$env:TESSERACT_PREFIX = $ocrPrefix
+
 # PATH is changed for this process and its children only.
 $env:PATH = "$($kit.Bin);$($tc.Bin);$env:PATH"
 Write-Step "Environment"
@@ -270,6 +290,7 @@ if (-not (Test-Path $buildScript)) { throw "build_windows.ps1 not found next to 
 Write-Step "Running build_windows.ps1"
 $buildArgs = @("-ExecutionPolicy", "Bypass", "-File", $buildScript)
 if ($pg) { $buildArgs += @("-PgBin", $pg) }
+if ($ocrPrefix) { $buildArgs += @("-OcrPrefix", $ocrPrefix) }
 & powershell @buildArgs
 $code = $LASTEXITCODE
 if ($code -ne 0) { Write-Fail "Build failed with exit code $code" }
