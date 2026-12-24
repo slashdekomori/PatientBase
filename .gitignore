@@ -3,7 +3,7 @@
 /build-*/
 /dist-*/
 /*.zip
-*/build/
+**/build/
 
 # db-migration: generated Python cache
 /db-migration/__pycache__/
@@ -18,3 +18,4 @@
 /docparser/docparser.dist/
 /docparser/docparser.onefile-build/
 /docparser/nuitka-crash-report.xml
+/docparser/DocParser.exe
